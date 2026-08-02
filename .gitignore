@@ -1,0 +1,29 @@
+# --- Legacy reference repo (separate genshin-ai-agent project) — not part of Theater Coach
+genshin-ai-agent/
+
+# --- Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# --- Cache (local runtime data — theater_cache.py writes JSON here)
+cache/
+
+# --- Environment / secrets
+.env
+.env.*
+*.local
+
+# --- IDE / editor
+.vscode/
+.idea/
+*.swp
+
+# --- OS
+.DS_Store
+Thumbs.db
+
+# NOTE: `uv.lock` IS tracked (lock files should be committed).
