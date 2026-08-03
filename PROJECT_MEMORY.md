@@ -15,7 +15,12 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
 - [x] Task 1 — `app/enemy_data.py`: trích `ENEMY_DATA` (101 entry) verbatim khỏi
       `abyss_planner.py` của repo cũ, file độc lập, không còn import Abyss/DB/LLM/Enka.
       Đã verify: import OK, diff với bản gốc identical.
-- [ ] Task 2–12 (chưa bắt đầu code) — xem `Tasks.md` để biết thứ tự phụ thuộc.
+- [x] Task 2 — `app/theater_collector.py`: copy verbatim từ repo cũ (diff identical,
+      zero change — file không có internal import nào cần sửa). Đã verify offline
+      (7/7 test `parse_wikitext` với fixture giả lập) + mạng: `get_current_period_title()`
+      trả đúng `Imaginarium Theater/Seasons/2026-08-01`, `get_current_theater_data()` trả
+      12 act (mùa 2026-08 đã có Battles). Thêm `tests/test_theater_collector.py`.
+- [ ] Task 3–12 (chưa bắt đầu code) — xem `Tasks.md` để biết thứ tự phụ thuộc.
 
 ## Known Bugs
 
@@ -37,3 +42,11 @@ _(chưa có — chưa bắt đầu code)_
   (`TheaterDataError` → HTTP 4xx), giữ đúng hành vi đã chốt ở repo cũ, không tự lấy dữ liệu mùa
   trước để thay thế.
 - **Cache**: giữ convention cache JSON theo `period_title`, copy nguyên `theater_cache.py`.
+- **Convention copy Task 2–5** (file parser/cache/pipeline/planner): copy **byte-identical**
+  từ repo cũ, chỉ sửa import nội bộ trỏ sai đường dẫn package mới — KHÔNG dịch/đ viết lại
+  docstring hay inline comment tiếng Việt sẵn có (dù CLAUDE.md nói "comment trong code:
+  tiếng Anh"). Lý do: quy tắc "copy nguyên logic, không viết lại trừ khi cần" được ưu tiên
+  cho các file parser phức tạp (wikitext, đếm độ sâu ngoặc) — dịch comment dễ sinh risk
+  logic drift mà không tăng giá trị. Quy tắc "comment tiếng Anh" áp dụng cho **code mới
+  viết** (Task 6 trở đi: `main.py`, `api.py`, frontend) và cho file được **trích rời** sang
+  ngữ cảnh mới (Task 1 `enemy_data.py`: đã dịch module docstring sang tiếng Anh).
