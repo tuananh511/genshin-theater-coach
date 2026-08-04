@@ -32,17 +32,32 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       ENEMY_DATA`. Test pass 4/4 (ActData giả 1 act/1 battle/1 variant/2 quái: quái có trong
       `ENEMY_DATA` → `unknown=False` + use/avoid đúng; quái lạ → `unknown=True`; advantage/
       target/level carry-through; `format_warnings` chạy không lỗi tiếng Việt).
-- [ ] Task 6–12 (chưa bắt đầu code) — Layer Domain (pipeline/planner) đã xong, tiếp theo là
-      Layer API/Presentation: Task 6 (`main.py` FastAPI) → Task 7 (`api.py`) → Task 8/9
-      frontend → Task 10 `run.bat` → Task 11 README/pyproject → Task 12 error UI (xem `Tasks.md`).
+- [x] Task 6 — `app/main.py`: FastAPI app, include `api` router ở prefix `/api` TRƯỚC khi mount
+      `static/` (html=True) ở root, `_STATIC_DIR.mkdir` runtime nếu thiếu → `GET /` trả 404 sạch
+      (không 500) khi chưa có `index.html`. Code mới viết nên comment tiếng Anh. Test pass.
+- [x] Task 7 — `app/api.py` + `tests/test_api.py`: `APIRouter` với `GET /health` + `GET /theater?
+      force_refresh=bool`. Gọi `get_theater_data` + `generate_theater_warnings`, serialize
+      `ActWarning`→JSON `{period_title, acts:[...]}`. `TheaterDataError`→HTTP 422 kèm `detail`
+      (không 500). Test pass 5/5 (TestClient, mock pipeline: health ok, root không 500, serialize
+      đúng cấu trúc end-to-end, 422+message khi raise, `force_refresh` truyền đúng).
+- [x] **Smoke test thật** (milestone M1 xong): chạy `PYTHONUTF8=1 uvicorn app.main:app` thực,
+      curl `/api/theater` → HTTP 200, crawl thật fandom wiki mùa `2026-08-01` trả 12 act đầy đủ
+      (Act 9 có `is_bounty_target: true`, quái lạ `unknown: true`, note tiếng Việt serialize sạch).
+      `/`, `/api/health`, `/docs` đều 200/404 đúng. Toàn test suite: 17/17 pass (4+4+4+5).
+- [ ] Task 8–12 — tiếp theo là Presentation: Task 8 (`static/index.html` + `style.css` macOS) →
+      Task 9 (`app.js` render accordion) → Task 10 `run.bat` → Task 11 README/pyproject → Task 12
+      error UI. Sau Task 8/9 cần test thủ công bằng browser (không có test tự động cho frontend).
 
 ## Known Bugs
 
-- Không có bug-known nào ở layer Data/Domain. Tasks 3/4/5 test tự động đều pass (4/4 mỗi file,
-  mock collector nên không cần mạng). Lưu ý dài hạn: `theater_collector.py` parse wikitext
-  seasonal — mùa sau wiki có thể đổi cấu trúc `{{Domain Enemies}}` và làm gãy parser; khi đó
-  cần re-test thủ công Task 2 (`get_current_theater_data` cần mạng), không có test tự động cho
-  phần fetch thật.
+- Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (17 test) đều pass offline.
+  Lưu ý dài hạn: `theater_collector.py` parse wikitext seasonal — mùa sau wiki có thể đổi cấu
+  trúc `{{Domain Enemies}}` và làm gãy parser; khi đó cần re-test thủ công Task 2 + curl thật
+  `/api/theater` (cần mạng), không có test tự động cho phần fetch thật.
+- **Cho Task 9 (frontend) — markup thô trong JSON**: API serialize raw wiki markup nên `target`,
+  `level_raw` chứa `<br>` (HTML), `stage_effects` chứa `'''bold'''` (wiki markup). Frontend
+  phải xử lý khi render: `<br>` → xuống dòng/dấu phân cách, `'''...'''` → in đậm hoặc strip.
+  Không xử lý ở backend (giữ API trả raw để Presentation tự định dạng, đúng kiến trúc 4 lớp).
 
 ## Decisions
 
@@ -85,4 +100,17 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
   crash ở chính `print()` của production code. Fix: đầu mỗi test file gọi
   `sys.stdout.reconfigure(encoding="utf-8")` nếu có. **KHÔNG sửa** production code (giữ
   byte-identical theo convention Task 2–5) — chỉ đổi môi trường runner. Các test file về
-  sau (cần sieci/LLM có in tiếng Việt) phải dùng cùng pattern này.
+  sau (cần mạng/LLM có in tiếng Việt) phải dùng cùng pattern này.
+- **`PYTHONUTF8=1` cho server thật (Task 6/7)** — cùng root cause như UTF-8 stdout test runner
+  ở trên: `theater_pipeline.py`/`theater_planner.py` (copy verbatim) có `print()` tiếng Việt
+  trên stdout. Khi chạy uvicorn server thật trên Windows (stdout mặc định cp1252), chính
+  `print(f"[Theater] Fetch mới...")` raise `UnicodeEncodeError` → ASGI lỗi → `GET /api/theater`
+  trả **HTTP 500** (test dùng TestClient không bắt được vì mock pipeline → không gọi `print`).
+  Fix: chạy server với **Python UTF-8 mode** (`PYTHONUTF8=1`) — biến môi trường, **không sửa**
+  production code. Đây là lý do `run.bat` (Task 10) **bắt buộc** set `PYTHONUTF8=1` trước khi
+  `uvicorn` — nếu quên, server 500 ngay lần fetch đầu. Đã verify: `PYTHONUTF8=1 uvicorn
+  app.main:app` → `/api/theater` HTTP 200, crawl thật trả 12 act, note tiếng Việt sạch.
+- **HTTP 422 cho `TheaterDataError` (Task 7)** — chọn 422 (Unprocessable Entity) thay vì 409 vì
+  request hợp lệ nhưng dữ liệu mùa hiện tại chưa tạo ra được (vd wiki chưa có `Battles` cho tháng
+  mới). 422 tách biệt với lỗi server generic (500) và bad request (400), mang `detail` text gốc
+  cho frontend hiển thị. Cùng tinh thần "không fallback dữ liệu cũ" đã chốt.
