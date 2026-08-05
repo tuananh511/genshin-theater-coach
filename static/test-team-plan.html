@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Task 9.7 — test computeTeamPlan (Vigor + boss reservation)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Task 9.7 — Test computeTeamPlan (fixture cố định, không gọi API thật)</h1>
+  <div id="results"></div>
+
+  <!-- app.js as a classic script exposes computeTeamPlan/collectActAdvantages
+       etc. at top-level scope; this page never has #btn-refresh, so the
+       DOM auto-wire block at the bottom of app.js stays inert here. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    function act(name, advantage, battles = 1) {
+      return {
+        act_name: name,
+        battles: Array.from({ length: battles }, (_, i) => ({
+          battle_name: "B" + i,
+          variants: [{ variant_index: 1, advantage }],
+        })),
+      };
+    }
+
+    // ---- Fixture 1: small roster (1 reserve Cryo carry + 2 non-reserve
+    // Pyro trial chars), 2 normal Pyro acts then Act 3 (boss, Cryo). ----
+    {
+      const acts = [act("Act 1", "Pyro"), act("Act 2", "Pyro"), act("Act 3", "Nhân vật Cryo có lợi thế")];
+      const roster = [
+        { name: "Carry (Cryo)", element: "Cryo", reserve: true },
+        { name: "Trial A (Pyro)", element: "Pyro", reserve: false },
+        { name: "Trial B (Pyro)", element: "Pyro", reserve: false },
+      ];
+      const plan = computeTeamPlan(acts, roster);
+
+      report(
+        "Act thường (Act 1/Act 2) không đụng tới nhân vật reserve khi còn nhân vật thường khác",
+        !plan.acts[0].battleTeams[0].includes("Carry (Cryo)") &&
+          !plan.acts[1].battleTeams[0].includes("Carry (Cryo)"),
+        JSON.stringify([plan.acts[0].battleTeams, plan.acts[1].battleTeams])
+      );
+
+      report(
+        "Act Boss (Act 3) được đánh dấu isBoss và ưu tiên dùng nhân vật reserve đúng hệ lợi thế",
+        plan.acts[2].isBoss === true && plan.acts[2].battleTeams[0].includes("Carry (Cryo)"),
+        JSON.stringify(plan.acts[2])
+      );
+
+      const carryVigor = plan.vigorLeft.find((v) => v.name === "Carry (Cryo)").left;
+      report("Vigor của carry chỉ giảm ở Act Boss (còn 1/2), không bị hao ở act thường", carryVigor === 1,
+        `left=${carryVigor}`);
+    }
+
+    // ---- Fixture 2: reserve carry runs out of Vigor before reaching the
+    // boss act because the trial pool ran dry first -> fallback + warning,
+    // and a 3rd battle event with nobody left -> empty team + warning. ----
+    {
+      const acts = [act("Act 1", "Pyro"), act("Act 2", "Pyro"), act("Act 4", "Pyro"), act("Act 3", "Cryo")];
+      const roster = [
+        { name: "Trial", element: "Pyro", reserve: false },
+        { name: "Carry", element: "Cryo", reserve: true },
+      ];
+      const plan = computeTeamPlan(acts, roster);
+      const act4 = plan.acts.find((a) => a.actName === "Act 4");
+      report(
+        "Khi hết nhân vật thường (Trial hết Vigor), act thường tiếp theo phải dùng tạm carry + có cảnh báo",
+        act4.battleTeams[0].includes("Carry") && !!act4.warning,
+        JSON.stringify(act4)
+      );
+
+      const act3 = plan.acts.find((a) => a.actName === "Act 3");
+      report("Act Boss sau đó vẫn dùng được Carry (còn đúng 1 Vigor)", act3.battleTeams[0].includes("Carry"),
+        JSON.stringify(act3));
+    }
+
+    // ---- Fixture 3: collectActAdvantages de-dupes across variants and
+    // splits <br>-joined multi-line advantage strings. ----
+    {
+      const testAct = {
+        act_name: "Act X",
+        battles: [
+          {
+            battle_name: "B0",
+            variants: [
+              { variant_index: 1, advantage: "Hydro characters have an advantage<br>Shields have an advantage" },
+              { variant_index: 2, advantage: "Hydro characters have an advantage" },
+            ],
+          },
+        ],
+      };
+      const advs = collectActAdvantages(testAct);
+      report(
+        "collectActAdvantages tách theo <br> và loại trùng giữa các variant",
+        advs.length === 2 &&
+          advs.includes("Hydro characters have an advantage") &&
+          advs.includes("Shields have an advantage"),
+        JSON.stringify(advs)
+      );
+    }
+
+    // ---- renderTeamPlan smoke test: empty roster shows the empty-state
+    // message instead of throwing. ----
+    {
+      const container = document.createElement("div");
+      renderTeamPlan(container, { acts: [], vigorLeft: [] }, []);
+      report(
+        "renderTeamPlan với roster rỗng hiển thị thông báo hướng dẫn, không lỗi",
+        container.querySelector(".team-plan__empty") !== null
+      );
+    }
+
+    const allPass = resultsEl.querySelectorAll(".fail").length === 0;
+    const summary = document.createElement("h2");
+    summary.textContent = allPass ? "✅ TẤT CẢ PASS" : "❌ CÓ TEST FAIL";
+    summary.style.color = allPass ? "#0a7a2f" : "#b00020";
+    resultsEl.prepend(summary);
+  </script>
+</body>
+</html>

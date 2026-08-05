@@ -43,7 +43,45 @@ def test_fetch_and_cache_hit() -> None:
 
         assert url1 == "https://example/icon.png"
         assert url2 == "https://example/icon.png"
-        mock_get.assert_called_once(), "second call must be served from cache, no 2nd network hit"
+        # Task 9.6: 1 call for the pageimages query + 1 warm-up GET of the
+        # thumbnail itself — both only on the first (cache-miss) lookup.
+        assert mock_get.call_count == 2, "cache-hit lookup must not touch the network again"
+        assert json.loads(cache_file.read_text(encoding="utf-8")) == {"Wilderness Exile": "https://example/icon.png"}
+
+
+def test_thumbnail_warm_up_hits_the_icon_url_itself() -> None:
+    """Task 9.6: the 2nd request must GET the exact thumbnail URL (not the
+    API endpoint again) — this is what forces Fandom's resizer to finish
+    generating the thumbnail before a browser ever asks for it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cache_file = Path(tmp) / "enemy_icons.json"
+        with patch.object(enemy_icons, "ICON_CACHE_FILE", cache_file), \
+             patch("app.enemy_icons.requests.get", return_value=_fake_response("https://example/icon.png")) as mock_get:
+            enemy_icons.get_enemy_icon_url("Wilderness Exile")
+
+        calls = mock_get.call_args_list
+        assert calls[0].args[0] == enemy_icons.API_BASE
+        assert calls[1].args[0] == "https://example/icon.png"
+
+
+def test_warm_up_failure_does_not_break_lookup() -> None:
+    """Task 9.6: warm-up GET failing (2nd requests.get call raises) must not
+    stop the icon URL from being returned/cached — best-effort only."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cache_file = Path(tmp) / "enemy_icons.json"
+        responses = [_fake_response("https://example/icon.png"), ConnectionError("boom")]
+
+        def _side_effect(*args, **kwargs):
+            result = responses.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        with patch.object(enemy_icons, "ICON_CACHE_FILE", cache_file), \
+             patch("app.enemy_icons.requests.get", side_effect=_side_effect):
+            url = enemy_icons.get_enemy_icon_url("Wilderness Exile")
+
+        assert url == "https://example/icon.png"
         assert json.loads(cache_file.read_text(encoding="utf-8")) == {"Wilderness Exile": "https://example/icon.png"}
 
 
@@ -51,10 +89,11 @@ def test_missing_thumbnail_caches_none() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         cache_file = Path(tmp) / "enemy_icons.json"
         with patch.object(enemy_icons, "ICON_CACHE_FILE", cache_file), \
-             patch("app.enemy_icons.requests.get", return_value=_fake_response(None)):
+             patch("app.enemy_icons.requests.get", return_value=_fake_response(None)) as mock_get:
             url = enemy_icons.get_enemy_icon_url("Some Enemy With No Wiki Image")
 
         assert url is None
+        assert mock_get.call_count == 1, "no thumbnail URL -> nothing to warm up, no 2nd call"
         assert json.loads(cache_file.read_text(encoding="utf-8")) == {"Some Enemy With No Wiki Image": None}
 
 
@@ -70,6 +109,8 @@ def test_network_error_returns_none_not_raise() -> None:
 def main() -> None:
     tests = [
         test_fetch_and_cache_hit,
+        test_thumbnail_warm_up_hits_the_icon_url_itself,
+        test_warm_up_failure_does_not_break_lookup,
         test_missing_thumbnail_caches_none,
         test_network_error_returns_none_not_raise,
     ]

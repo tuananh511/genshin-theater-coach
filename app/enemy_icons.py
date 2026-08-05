@@ -16,6 +16,20 @@ icon lookups every time a new Theater season starts.
 A lookup miss (page has no image, name doesn't match a page, network error)
 returns None rather than raising — a missing icon is cosmetic, never worth
 breaking the whole /api/theater response over.
+
+Task 9.6 — thumbnail warm-up (fix "icon doesn't show on first load, works
+after a manual reload" bug): `pageimages` only gives back a *URL* for a
+`scale-to-width-down/N` thumbnail; Fandom's image resizer (thumb.php) builds
+that specific size lazily, on the first time that exact URL is requested. If
+the browser is the one making that first request, the resizer can serve a
+still-generating/wrong-aspect-ratio response before the real thumbnail is
+ready (confirmed by hand: reloading the *same* URL a moment later — not a
+hard F5 — loads fine). Fix: do one throwaway GET of the thumbnail URL here,
+server-side, right after we learn it and before we ever hand it to the
+frontend — so by the time a browser asks for it, Fandom has already finished
+generating it. Best-effort: failure here is silently ignored, same spirit as
+everything else in this module — a slow/failed warm-up just means the old
+race is still possible for that one enemy, not a crash.
 """
 from __future__ import annotations
 
@@ -75,6 +89,17 @@ def _fetch_icon_url(enemy_name: str) -> str | None:
     return None
 
 
+def _warm_up_thumbnail(url: str) -> None:
+    """One throwaway GET so Fandom's thumb resizer finishes generating this
+    exact size *before* a browser ever requests it. Best-effort: any failure
+    (timeout, non-200, network down) is swallowed — worst case we're back to
+    the original race for this one icon, never a crash."""
+    try:
+        requests.get(url, headers=HEADERS, timeout=10)
+    except Exception:
+        pass
+
+
 def get_enemy_icon_url(enemy_name: str) -> str | None:
     """Cached lookup: network hit only the first time this enemy_name is ever
     seen (not per-season, not per-request)."""
@@ -82,6 +107,8 @@ def get_enemy_icon_url(enemy_name: str) -> str | None:
     if enemy_name in cache:
         return cache[enemy_name]
     url = _fetch_icon_url(enemy_name)
+    if url:
+        _warm_up_thumbnail(url)
     cache[enemy_name] = url
     _save_cache(cache)
     return url

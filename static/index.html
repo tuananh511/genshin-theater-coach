@@ -11,7 +11,27 @@
   <header class="app-header">
     <div class="app-header__inner">
       <h1 class="app-title">
-        <span class="app-title__icon" aria-hidden="true">🎭</span>
+        <span class="app-title__icon" aria-hidden="true">
+          <!-- Task 9.6: replaced the 🎭 emoji with a small original SVG mark
+               (gradient badge + sparkle/star), evoking Imaginarium Theater's
+               "Stellas"/star-rating theme instead of a generic drama-mask
+               emoji. Original artwork drawn for this app — not a Genshin
+               Impact logo or any copyrighted game asset. -->
+          <svg viewBox="0 0 24 24" width="24" height="24" role="img">
+            <defs>
+              <linearGradient id="appIconGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#7c6bd6" />
+                <stop offset="100%" stop-color="#d6a24a" />
+              </linearGradient>
+            </defs>
+            <rect x="1" y="1" width="22" height="22" rx="7" fill="url(#appIconGrad)" />
+            <path
+              d="M12 5.2l1.55 4.3 4.3 1.55-4.3 1.55L12 17.9l-1.55-4.3-4.3-1.55 4.3-1.55L12 5.2z"
+              fill="#fff"
+            />
+            <circle cx="17.2" cy="6" r="1.15" fill="#fff" opacity="0.9" />
+          </svg>
+        </span>
         Genshin Theater Coach
       </h1>
       <p class="app-subtitle">Cảnh báo counter nguyên tố theo mùa — Imaginarium Theater</p>
@@ -29,6 +49,34 @@
         <span class="btn__icon" aria-hidden="true">↻</span>
         <span class="btn__label">Cập nhật mùa mới</span>
       </button>
+    </section>
+
+    <!-- Task 9.7: user's own roster + Vigor/boss-reservation team planner.
+         Element is entered by the user per character on purpose — this app
+         does not hardcode a character→element database (that list keeps
+         growing every patch, and CLAUDE.md's "never guess game data" rule
+         applies just as much to a static character roster as to Act data). -->
+    <section class="roster-panel">
+      <h2 class="roster-panel__title">Đội hình của bạn</h2>
+      <p class="roster-panel__hint">
+        Thêm các nhân vật bạn có thể dùng cho mùa này. Tick "Để dành cho Boss"
+        cho các carry đầu tư cao — công cụ sẽ cố giữ Vigor của họ cho Act 3,
+        6, 8, 10 (4 Act Boss thật của Theater) thay vì dùng sớm.
+      </p>
+
+      <form class="roster-form" id="roster-form">
+        <input type="text" id="roster-input-name" class="roster-form__input" placeholder="Tên nhân vật" required />
+        <input type="text" id="roster-input-element" class="roster-form__input roster-form__input--narrow" placeholder="Hệ (vd. Cryo)" required />
+        <label class="roster-form__checkbox">
+          <input type="checkbox" id="roster-input-reserve" />
+          Để dành cho Boss
+        </label>
+        <button type="submit" class="btn btn--add">Thêm</button>
+      </form>
+
+      <ul class="roster-list" id="roster-list"></ul>
+
+      <div class="team-plan" id="team-plan"></div>
     </section>
 
     <!-- Status region: loading spinner / error message / empty state.

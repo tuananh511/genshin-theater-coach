@@ -124,21 +124,107 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       markup hiển thị đúng bằng mắt — `test-app.html` mới chỉ verify DOM structure, chưa verify
       CSS áp đúng trong browser thật.
 
+- [x] **Task 9.6** — Fix 3 bug thật do user báo qua test thủ công (browser thật, có mạng):
+    - **Icon quái không hiện lần đầu, hiện sau khi reload thủ công**: root cause xác nhận được —
+      Fandom's thumbnail resizer (`scale-to-width-down/N`) tạo ảnh resize **lazy**, request đầu
+      tiên tới đúng URL đó có thể trả về ảnh sai kích thước/chưa generate xong; request sau (khi
+      browser tự request lại) mới đúng. Fix 2 lớp:
+      1. `app/enemy_icons.py::get_enemy_icon_url()` — thêm `_warm_up_thumbnail()`: 1 GET thử
+         (best-effort, nuốt lỗi) vào chính URL thumbnail ngay sau khi cache lần đầu, để Fandom
+         generate xong thumbnail **trước khi** browser người dùng bao giờ request tới.
+      2. `static/app.js::buildEnemyIconEl()` (mới, tách từ code inline cũ trong `buildEnemyEl`) —
+         `onerror` retry 1 lần (cache-bust query param), tự `.remove()` icon nếu vẫn lỗi (tránh
+         icon vỡ hiện trên UI).
+      Test mới: `tests/test_enemy_icons.py` thêm 2 test (warm-up gọi đúng URL thumbnail ở lần
+      request thứ 2, warm-up fail không chặn kết quả) — sửa `test_fetch_and_cache_hit` cũ (giờ
+      2 network call thay vì 1 do có warm-up).
+    - **Việt hoá thiếu**: 2 nguyên nhân xác nhận được (đọc thẳng `cache/theater/theater_cache.json`
+      mùa thật `2026-08-01`, không đoán):
+      1. Bản dịch mô tả Act 3 (Knuckle Duckle, con vịt) **đã có sẵn** trong `TEXT_VI` từ Task 9.5
+         nhưng bị miss vì key lệch: text gốc thật kết thúc bằng `"...instead..."` (dấu `...`) còn
+         key trong dict chỉ có `"instead."` — lệch 1 ký tự nên exact-match lookup fail âm thầm.
+         Sửa key cho khớp byte-for-byte.
+      2. Các câu target như `"Defeat as many opponents as possible (at least 20)..."`,
+         `"Defeat 24 opponents"` chứa **số biến đổi theo mùa** — cơ chế substring cố định của
+         Task 9.5 không cover được các mẫu có số. Viết lại `_localize_short()` từ dict
+         substring-replace sang **list regex có thứ tự** (`_SHORT_PATTERNS_VI`, `\d+` capture
+         group giữ nguyên số) — vẫn cùng nguyên tắc an toàn "từ vựng cố định, không phải câu văn
+         tự do" như Task 9.5, chỉ thêm khả năng match số biến đổi.
+      Đồng thời bổ sung bản dịch đầy đủ còn thiếu cho `TEXT_VI` (Act 6/8/10, Arcana Challenge II,
+      9 stage effect) — lấy nguyên văn từ `theater_cache.json` thật, không đoán câu chữ.
+      Test: `tests/test_vi_localize.py` từ 7 → 18 test (numbered-template regex, mismatched-key
+      regression, exact-match cho các entry mới).
+    - **Logo 🎭**: đổi sang 1 SVG gốc tự vẽ (badge gradient tím-vàng + hình ngôi sao 4 cánh,
+      gợi "Stellas"/hệ đánh giá sao của Theater) thay vì emoji mặt nạ kịch generic — **không** dùng
+      bất kỳ asset/logo thật nào của Genshin Impact (đúng nguyên tắc bản quyền: không tái tạo
+      IP có bản quyền). `static/index.html` (inline `<svg>`) + `static/style.css`
+      (`.app-title__icon svg`).
+      **Full suite: 47/47 pass offline** (18 vi_localize + 5 enemy_icons + 4 theater_cache +
+      7 theater_collector + 4 theater_pipeline + 4 theater_planner + 5 api).
+
+- [x] **Task 9.7** — Roster planner + Vigor/boss-reservation, theo yêu cầu user (xem "Decisions" —
+      **đảo ngược quyết định phạm vi cũ** ở Task đầu tiên). Ban đầu định crawl thêm "Featured
+      Characters"/"Alternate Cast Elements" từ trang mùa trên wiki, nhưng **không verify được cấu
+      trúc wikitext thật** trong sandbox này (`genshin-impact.fandom.com` không trong allowlist
+      mạng của cả `bash_tool` lẫn `web_fetch`) — vi phạm quy tắc CLAUDE.md "không suy đoán dữ liệu
+      game", nên đổi hướng theo yêu cầu user: cho user tự nhập roster của họ (tên + hệ + tick "để
+      dành cho Boss"), công cụ gợi ý chia team theo từng Act.
+    - **Grounded qua web search** (không đoán, có nguồn — xem comment đầu `computeTeamPlan` trong
+      `app.js`): mỗi nhân vật có đúng **2 Vigor**, mỗi Battle Event dùng hết 1 Vigor, hết Vigor thì
+      khoá không dùng lại được trong lượt chơi; 4 Act Boss (Climactic Showdown) thật là **Act 3, 6,
+      8, 10**. Đây là kiến thức lấy từ nhiều guide người chơi độc lập sau training cutoff, **không**
+      phải từ chính wikitext của project (khác toàn bộ phần data còn lại) — flag rõ để user tự đối
+      chiếu với UI game thật nếu thấy sai.
+    - **Cố tình KHÔNG hardcode database nhân vật→hệ nguyên tố**: danh sách nhân vật Genshin liên tục
+      tăng mỗi patch, hardcode dễ sai/thiếu nhân vật mới — user tự nhập hệ khi thêm vào roster thay
+      vì công cụ đoán. Toàn bộ tính năng nằm ở `static/app.js` (không đụng backend/API): roster lưu
+      `localStorage` (đây là webapp thật chạy trong browser người dùng, không phải Claude artifact,
+      nên `localStorage` dùng bình thường được — khác với giới hạn "không localStorage" chỉ áp dụng
+      cho artifact).
+    - `computeTeamPlan(acts, roster)` (pure function) — với mỗi Act: đếm số `battles[]` = số Battle
+      Event, gom `advantage` (đã Việt hoá sẵn từ backend) từ mọi variant làm "hệ có thể gặp", chọn
+      team ưu tiên (a) đúng pool reserve/non-reserve theo loại Act, (b) đúng hệ lợi thế, chỉ dùng
+      pool còn lại (fallback) khi pool chính **rỗng hoàn toàn** — bug thật bắt được lúc code: ban
+      đầu logic "fill đủ 4 slot" vẫn kéo cả nhân vật reserve vào Act thường khi roster nhỏ hơn 4
+      người (vì còn "chỗ trống" trong team dù không cần) — sửa thành chỉ fallback khi pool chính
+      rỗng, verify lại bằng Node script chạy trực tiếp `computeTeamPlan` với fixture trước khi ship.
+    - Gợi ý Fantasia Flowers: text tĩnh (không simulate số lượng hoa cụ thể vì không có số liệu xác
+      nhận) — ưu tiên Companion Event khi roster mỏng, dồn Wondrous Boon khi đã đủ quân, chọn boon
+      đúng hệ/phản ứng ghi trong "Lợi thế" của Act sắp tới (đặc biệt trước Act Boss).
+    - Test: `static/test-team-plan.html` (theo đúng convention `test-app.html` — fixture cố định,
+      tự assert, in PASS/FAIL). Đã verify riêng `computeTeamPlan`/`collectActAdvantages` bằng Node
+      chạy trực tiếp (ngoài repo, không commit) trước khi viết test HTML, khớp kết quả mong đợi.
+
 ## Known Bugs
 
 - Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (32 test) đều pass offline.
   Lưu ý dài hạn: `theater_collector.py` parse wikitext seasonal — mùa sau wiki có thể đổi cấu
   trúc `{{Domain Enemies}}` và làm gãy parser; khi đó cần re-test thủ công Task 2 + curl thật
   `/api/theater` (cần mạng), không có test tự động cho phần fetch thật.
-- **Việt hoá (Task 9.5) — coverage một phần, có chủ đích**: `TEXT_VI` trong `vi_localize.py`
+- **Việt hoá (Task 9.5/9.6) — coverage một phần, có chủ đích**: `TEXT_VI` trong `vi_localize.py`
   chỉ dịch text đã hardcode; Act/Arcana Challenge mới xuất hiện mùa sau sẽ hiện tiếng Anh cho
   đến khi ai đó thêm bản dịch tay vào dict (đúng convention `enemy_data.py`). Đây là quyết định
   đã chốt (không dùng AI), không phải bug — xem "Decisions" bên dưới.
+- **Task 9.7 — Vigor/Boss Act facts chưa verify qua wiki chính thức của project**: số Vigor=2 và
+  danh sách Act Boss (3/6/8/10) lấy từ nhiều guide người chơi độc lập qua web search (sau training
+  cutoff), KHÔNG phải từ `genshin-impact.fandom.com` wikitext như toàn bộ phần data còn lại của
+  project. Nên coi là "đáng tin nhưng chưa tự tay verify" — nếu user thấy sai lệch so với UI game
+  thật, cần sửa 2 hằng số `BOSS_ACT_NAMES` và Vigor mặc định (`= 2`, hardcode trong
+  `computeTeamPlan()`) trong `static/app.js`.
 
 ## Decisions
 
 - **Phạm vi**: chỉ tách enemy-warning thuần theo quái, **không** mở rộng cá nhân hoá theo
   roster/đội hình người dùng (đã hỏi và chốt).
+  **[ĐẢO NGƯỢC ở Task 9.7]** — user chủ động yêu cầu thêm tính năng roster/chia team (xem Task
+  9.7). Quyết định gốc ở trên coi như hết hiệu lực cho phần "roster" — giữ nguyên dòng cũ trong
+  memory này làm lịch sử (không xoá), quyết định mới ghi rõ ở mục Task 9.7 và dưới đây.
+- **Task 9.7 — phạm vi roster planner**: chỉ nhận input roster từ user (tên + hệ tự nhập, không
+  hardcode database nhân vật), không crawl thêm "Featured Characters" từ wiki (không verify được
+  wikitext thật trong sandbox — xem lý do ở Task 9.7). Toàn bộ logic nằm ở frontend
+  (`static/app.js`), không có endpoint backend mới, không có file `character_data.py` nào cả —
+  cân nhắc lại nếu sau này cần hardcode danh sách nhân vật thật (rủi ro thiếu/sai nhân vật mới ra
+  mỗi patch, đúng tinh thần "không đoán dữ liệu game" của CLAUDE.md).
 - **Cách chạy**: local web app qua `run.bat`, không phải desktop app PySide6 như bản cũ.
 - **UI**: web, phong cách macOS (bo góc, đổ bóng nhẹ, `-apple-system` font stack).
 - **Backend**: FastAPI + Uvicorn, không dùng framework frontend nặng (React/Vue) — vanilla

@@ -48,6 +48,38 @@ function wikiToInlineText(raw) {
 // Pure render functions: EnemyWarning / VariantWarning / BattleWarning / ActWarning -> DOM
 // ---------------------------------------------------------------------------
 
+/**
+ * Task 9.6: enemy icon <img> with a retry-once safety net.
+ *
+ * Backend already does a server-side warm-up GET of the thumbnail URL
+ * (app/enemy_icons.py) before ever handing it out, so this should rarely
+ * fire — but it's a cheap belt-and-suspenders in case a particular icon is
+ * still mid-generation on Fandom's side (e.g. very first time anyone, ever,
+ * loads that enemy's page across a warm-up + page-load race). One retry
+ * with a cache-busting query param; if that also fails, remove the broken
+ * <img> instead of leaving a broken-image icon in the UI.
+ */
+function buildEnemyIconEl(iconUrl) {
+  const icon = document.createElement("img");
+  icon.className = "enemy__icon";
+  icon.src = iconUrl;
+  icon.alt = "";
+  icon.loading = "lazy";
+
+  let retried = false;
+  icon.addEventListener("error", () => {
+    if (!retried) {
+      retried = true;
+      const sep = iconUrl.includes("?") ? "&" : "?";
+      icon.src = `${iconUrl}${sep}_retry=${Date.now()}`;
+      return;
+    }
+    icon.remove();
+  });
+
+  return icon;
+}
+
 function buildEnemyEl(enemy) {
   const el = document.createElement("div");
   el.className = "enemy " + (enemy.unknown ? "enemy--unknown" : "enemy--has-data");
@@ -59,12 +91,7 @@ function buildEnemyEl(enemy) {
   nameGroup.className = "enemy__name-group";
 
   if (enemy.icon_url) {
-    const icon = document.createElement("img");
-    icon.className = "enemy__icon";
-    icon.src = enemy.icon_url;
-    icon.alt = "";
-    icon.loading = "lazy";
-    nameGroup.appendChild(icon);
+    nameGroup.appendChild(buildEnemyIconEl(enemy.icon_url));
   }
 
   const name = document.createElement("span");
@@ -278,6 +305,265 @@ function renderActs(container, acts) {
 }
 
 // ---------------------------------------------------------------------------
+// Task 9.7: team planner — user's own roster + Vigor/boss-reservation logic
+// ---------------------------------------------------------------------------
+//
+// Grounded facts this planner relies on (verified via multiple independent
+// player guides, not guessed — see PROJECT_MEMORY.md Task 9.7 for sources):
+//   - Every character starts a Theater run with exactly 2 Vigor stacks.
+//   - Each Battle Event a character is fielded in consumes 1 Vigor stack;
+//     at 0 stacks that character can no longer be used for the rest of the
+//     run (short of a Rewind, which resets everything anyway).
+//   - The 4 boss ("Climactic Showdown") acts are Act 3, 6, 8, and 10.
+//
+// Modeling simplification (ours, not a verified game rule): we treat each
+// `battles[]` entry in an Act as exactly one Battle Event, and assume all
+// characters suggested for that event's team lose 1 Vigor together. Real
+// play may differ slightly (e.g. exact squad-swap rules); treat the Vigor
+// numbers here as planning guidance, not an exact simulator.
+
+const BOSS_ACT_NAMES = new Set(["Act 3", "Act 6", "Act 8", "Act 10"]);
+const TEAM_SIZE = 4;
+
+/** Every advantage string an Act's variants mention, de-duplicated, in the
+ * order first seen. Variants are random alternatives (you only see one per
+ * run), so this is "the element(s) you might need", not "you'll need all". */
+function collectActAdvantages(act) {
+  const seen = [];
+  for (const battle of act.battles || []) {
+    for (const variant of battle.variants || []) {
+      if (!variant.advantage) continue;
+      for (const line of String(variant.advantage).split(/<br\s*\/?>/i)) {
+        const trimmed = line.trim();
+        if (trimmed && !seen.includes(trimmed)) seen.push(trimmed);
+      }
+    }
+  }
+  return seen;
+}
+
+/** True if a roster member's element is mentioned in at least one of the
+ * act's advantage lines (advantage text keeps element/reaction names in
+ * Latin script even after Vietnamese localization — see vi_localize.py). */
+function matchesAdvantage(member, advantageLines) {
+  if (!member.element) return false;
+  const el = member.element.trim().toLowerCase();
+  if (!el) return false;
+  return advantageLines.some((line) => line.toLowerCase().includes(el));
+}
+
+/**
+ * Pure planning function: acts (ActWarning[] from GET /api/theater) + roster
+ * ({name, element, reserve}[]) -> per-act team suggestions with Vigor
+ * tracking. No DOM, no fetch — testable directly from test-app.html.
+ */
+function computeTeamPlan(acts, roster) {
+  const vigor = new Map(roster.map((m) => [m.name, 2]));
+  const planActs = [];
+
+  for (const act of acts) {
+    const battleCount = (act.battles || []).length;
+    if (battleCount === 0) continue;
+
+    const isBoss = BOSS_ACT_NAMES.has(act.act_name);
+    const advantages = collectActAdvantages(act);
+    const battleTeams = [];
+    let usedFallback = false;
+
+    for (let i = 0; i < battleCount; i++) {
+      const available = roster.filter((m) => (vigor.get(m.name) || 0) > 0);
+      const wantReserve = isBoss;
+      const sortByMatch = (a, b) =>
+        (matchesAdvantage(b, advantages) ? 1 : 0) - (matchesAdvantage(a, advantages) ? 1 : 0);
+
+      // Only dip into the fallback pool when the primary pool is completely
+      // empty — padding a team back up to TEAM_SIZE by pulling in a reserve
+      // character "just because there's room" would defeat the whole point
+      // of reserving them, even with a small roster.
+      const primaryPool = available.filter((m) => m.reserve === wantReserve).sort(sortByMatch);
+      const fallbackPool = available.filter((m) => m.reserve !== wantReserve).sort(sortByMatch);
+
+      let team;
+      if (primaryPool.length > 0) {
+        team = primaryPool.slice(0, TEAM_SIZE);
+      } else if (fallbackPool.length > 0) {
+        team = fallbackPool.slice(0, TEAM_SIZE);
+        usedFallback = true;
+      } else {
+        team = [];
+      }
+
+      for (const m of team) vigor.set(m.name, (vigor.get(m.name) || 0) - 1);
+      battleTeams.push(team.map((m) => m.name));
+    }
+
+    planActs.push({
+      actName: act.act_name,
+      isBoss,
+      advantages,
+      battleTeams,
+      warning:
+        battleTeams.some((t) => t.length === 0)
+          ? "Không còn nhân vật nào đủ Vigor — cần Companion Event để bổ sung."
+          : usedFallback
+          ? isBoss
+            ? "Không đủ nhân vật để dành — phải dùng tạm nhân vật thường cho Act Boss này."
+            : "Đã phải dùng tạm nhân vật để dành cho Boss ở Act thường này."
+          : null,
+    });
+  }
+
+  const vigorLeft = roster.map((m) => ({ name: m.name, left: vigor.get(m.name) || 0 }));
+  return { acts: planActs, vigorLeft };
+}
+
+function renderTeamPlan(container, plan, roster) {
+  container.innerHTML = "";
+
+  if (roster.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "team-plan__empty";
+    empty.textContent = "Thêm nhân vật vào đội hình ở trên để xem gợi ý chia team theo từng Act.";
+    container.appendChild(empty);
+    return;
+  }
+
+  const tip = document.createElement("p");
+  tip.className = "team-plan__tip";
+  tip.innerHTML =
+    "<strong>Mẹo dùng Fantasia Flowers:</strong> đội hình còn mỏng thì ưu tiên Companion Event " +
+    "(thêm nhân vật) trước; khi đã đủ quân thì dồn vào Wondrous Boon — chọn boon nâng đúng hệ/phản ứng " +
+    "ghi trong \"Lợi thế\" của Act sắp tới, nhất là ngay trước các Act Boss.";
+  container.appendChild(tip);
+
+  for (const act of plan.acts) {
+    const card = document.createElement("div");
+    card.className = "plan-act" + (act.isBoss ? " plan-act--boss" : "");
+
+    const head = document.createElement("div");
+    head.className = "plan-act__head";
+    const name = document.createElement("span");
+    name.className = "plan-act__name";
+    name.textContent = act.actName;
+    head.appendChild(name);
+    if (act.isBoss) {
+      const badge = document.createElement("span");
+      badge.className = "plan-act__boss-badge";
+      badge.textContent = "Boss";
+      head.appendChild(badge);
+    }
+    card.appendChild(head);
+
+    if (act.advantages.length > 0) {
+      const adv = document.createElement("p");
+      adv.className = "plan-act__advantage";
+      adv.textContent = `Lợi thế: ${act.advantages.join(" · ")}`;
+      card.appendChild(adv);
+
+      const boon = document.createElement("p");
+      boon.className = "plan-act__boon-hint";
+      boon.textContent = act.isBoss
+        ? `Ưu tiên nâng Wondrous Boon: ${act.advantages.join(" / ")} trước khi vào Act này.`
+        : `Nếu có Boon rảnh: ưu tiên ${act.advantages.join(" / ")}.`;
+      card.appendChild(boon);
+    }
+
+    act.battleTeams.forEach((team, i) => {
+      const row = document.createElement("p");
+      row.className = "plan-act__team";
+      const label = act.battleTeams.length > 1 ? `Trận ${i + 1}: ` : "Đội hình: ";
+      row.textContent = team.length > 0 ? `${label}${team.join(", ")}` : `${label}(thiếu nhân vật)`;
+      card.appendChild(row);
+    });
+
+    if (act.warning) {
+      const warn = document.createElement("p");
+      warn.className = "plan-act__warning";
+      warn.textContent = act.warning;
+      card.appendChild(warn);
+    }
+
+    container.appendChild(card);
+  }
+
+  const vigorSummary = document.createElement("div");
+  vigorSummary.className = "team-plan__vigor-summary";
+  const vigorTitle = document.createElement("p");
+  vigorTitle.className = "team-plan__vigor-title";
+  vigorTitle.textContent = "Vigor còn lại cuối mùa:";
+  vigorSummary.appendChild(vigorTitle);
+  for (const v of plan.vigorLeft) {
+    const chip = document.createElement("span");
+    chip.className = "vigor-chip" + (v.left === 0 ? " vigor-chip--empty" : "");
+    chip.textContent = `${v.name}: ${v.left}`;
+    vigorSummary.appendChild(chip);
+  }
+  container.appendChild(vigorSummary);
+}
+
+// ---------------------------------------------------------------------------
+// Roster state: localStorage-backed (this is a normal local web app, not a
+// Claude artifact, so browser storage is fine/expected here).
+// ---------------------------------------------------------------------------
+
+const ROSTER_STORAGE_KEY = "gtc_roster_v1";
+let roster = [];
+let lastActs = [];
+
+function loadRosterFromStorage() {
+  try {
+    const raw = window.localStorage.getItem(ROSTER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveRosterToStorage() {
+  try {
+    window.localStorage.setItem(ROSTER_STORAGE_KEY, JSON.stringify(roster));
+  } catch (_) {
+    // best-effort only; a failed save just means the roster won't persist
+  }
+}
+
+function renderRoster(container, list) {
+  container.innerHTML = "";
+  list.forEach((member, idx) => {
+    const li = document.createElement("li");
+    li.className = "roster-list__item";
+
+    const label = document.createElement("span");
+    label.className = "roster-list__label";
+    label.textContent = `${member.name} · ${member.element}${member.reserve ? " · giữ cho Boss" : ""}`;
+    li.appendChild(label);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "roster-list__remove";
+    removeBtn.setAttribute("aria-label", `Xoá ${member.name}`);
+    removeBtn.textContent = "×";
+    removeBtn.addEventListener("click", () => {
+      roster.splice(idx, 1);
+      saveRosterToStorage();
+      refreshRosterUi();
+    });
+    li.appendChild(removeBtn);
+
+    container.appendChild(li);
+  });
+}
+
+function refreshRosterUi() {
+  const listEl = document.getElementById("roster-list");
+  const planEl = document.getElementById("team-plan");
+  if (!listEl || !planEl) return;
+  renderRoster(listEl, roster);
+  const plan = computeTeamPlan(lastActs, roster);
+  renderTeamPlan(planEl, plan, roster);
+}
+
+// ---------------------------------------------------------------------------
 // Status region helpers
 // ---------------------------------------------------------------------------
 
@@ -336,6 +622,8 @@ async function loadTheater(forceRefresh) {
     }
 
     renderActs(actsEl, data.acts);
+    lastActs = data.acts;
+    refreshRosterUi();
     setStatus(statusEl, null, "");
   } catch (err) {
     setStatus(statusEl, "error", `Không tải được dữ liệu: ${err.message}`);
@@ -349,6 +637,26 @@ async function loadTheater(forceRefresh) {
 // trigger a real fetch unless it opts in).
 if (typeof document !== "undefined" && document.getElementById("btn-refresh")) {
   document.getElementById("btn-refresh").addEventListener("click", () => loadTheater(true));
+
+  const rosterForm = document.getElementById("roster-form");
+  if (rosterForm) {
+    roster = loadRosterFromStorage();
+    rosterForm.addEventListener("submit", (evt) => {
+      evt.preventDefault();
+      const nameEl = document.getElementById("roster-input-name");
+      const elementEl = document.getElementById("roster-input-element");
+      const reserveEl = document.getElementById("roster-input-reserve");
+      const name = nameEl.value.trim();
+      const element = elementEl.value.trim();
+      if (!name || !element) return;
+      roster.push({ name, element, reserve: reserveEl.checked });
+      saveRosterToStorage();
+      rosterForm.reset();
+      refreshRosterUi();
+    });
+    refreshRosterUi();
+  }
+
   window.addEventListener("DOMContentLoaded", () => loadTheater(false));
   // In case this script is loaded after DOMContentLoaded already fired.
   if (document.readyState !== "loading") {
