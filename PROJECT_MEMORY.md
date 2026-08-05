@@ -57,21 +57,83 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       (`season-bar`, `variant__meta`, `enemy__head`, `enemy__badges`) — user mở `localhost:8000`
       xác nhận trực quan. File demo chứa `'''Sample stage effect'''` (wiki markup) + `aura: Sắc bén`
       làm mẫu, Task 9 thay bằng data thật từ `/api/theater`.
-- [ ] Task 9–12 — sau Task 8: Task 9 (`static/app.js` fetch `/api/theater` + render accordion,
-      xử lý wiki markup `<br>`/`'''bold'''` per Known Bug) → Task 10 `run.bat` (nhớ `PYTHONUTF8=1`
-      trước `uvicorn`) → Task 11 `README.md` + `pyproject.toml` → Task 12 error UI. Sau Task 9
-      cần test thủ công bằng browser (không có test tự động cho frontend).
+- [x] **Task 9** — `static/app.js`: fetch `GET /api/theater` (+ `?force_refresh=true` khi bấm
+      `#btn-refresh`), render accordion Act→Battle(stage effects)→Variant(advantage/target/level
+      chip)→Wave→Enemy(badge use/avoid/bounty, dòng "chưa có dữ liệu" khi `unknown=true`). Xử lý
+      wiki markup ở đúng 1 chỗ (frontend, per Known Bug đã ghi ở Task 8): `<br>`→`<br>` thật,
+      `'''bold'''`→`<strong>`; `escapeHtml` trước khi tái chèn tag để an toàn XSS với dữ liệu wiki.
+      Toggle accordion bằng inline `style.display` trên `.act__body` + class `is-open` (không sửa
+      CSS — nằm ngoài phạm vi file Task 9). Status region (`#status`) xử lý loading/error (đọc
+      `detail` từ HTTP 422)/empty.
+      **Đổi 1 dòng ngoài phạm vi file Task 9**: thêm `<script src="app.js"></script>` vào cuối
+      `static/index.html` (bắt buộc phải có để app.js chạy được, comment cũ ở Task 8 đã dự kiến
+      việc này: "app.js (Task 9) ... Not part of Task 8").
+      **Test**: không có test framework JS trong repo (đúng Decision "vanilla, không build step"
+      — không thêm Jest/npm vào project). Viết `static/test-app.html` — nạp `app.js` làm classic
+      script + 1 fixture JSON cố định (2 act/3 battle/4 variant/6 enemy, 2 unknown) inline, gọi
+      thẳng `renderActs()`, tự assert số lượng `.act/.battle/.variant/.enemy` + case unknown +
+      wiki markup bằng JS thuần, in PASS/FAIL ra trang (mở bằng browser, cùng kiểu "test thủ công
+      qua browser" như Task 8, khác là có assertion tự động thay vì chỉ nhìn mắt).
+      **Đã verify (ngoài repo, qua Node+jsdom tạm thời, không commit)**: chạy `test-app.html` →
+      8/8 assertion PASS. Ngoài ra lấy dữ liệu thật từ `cache/theater/theater_cache.json` (mùa
+      2026-08-01, 12 act) chạy qua `generate_theater_warnings` + `_serialize_act` rồi feed vào
+      `renderActs()` thật — render sạch 12 act/76 enemy/27 unknown/4 bounty, không crash.
+      (Không test được `/api/theater` qua server thật trong sandbox này vì
+      `genshin-impact.fandom.com` không nằm trong allowlist mạng của sandbox → 403 ngay ở bước
+      lấy `period_title`; đây là giới hạn môi trường, không phải bug — Task 2 đã verify mạng thật
+      lúc trước rồi.)
+
+- [x] **Task 9.5** — Fix bug thật (không phải Known Bug cũ đã ghi): `buildChip()` chèn value bằng
+      `document.createTextNode()` nên `<br>` luôn hiện literal dù `wikiToHtml()` đã viết đúng —
+      đổi sang `innerHTML` + `wikiToHtml()`. `act.description` cũng bị sót (còn dùng `textContent`)
+      — sửa tương tự. Cả 2 chỗ này KHÔNG nằm trong `test-app.html` fixture cũ (fixture demo không
+      có `<br>` thật trong description/chip) nên 8/8 assertion cũ vẫn PASS dù bug tồn tại — bài học:
+      fixture test phải cố tình có `<br>` trong mọi field raw-markup, không chỉ `stage_effects`.
+    - **Icon quái** (`app/enemy_icons.py`, mới): lookup ảnh qua chính Fandom đang crawl
+      (`action=query&prop=pageimages`, khớp theo `enemy_name` = page title), cache **vĩnh viễn**
+      trong `cache/theater/enemy_icons.json` (file riêng, KHÔNG dùng chung `theater_cache.py` vì
+      `put()` ở đó xoá hết mùa cũ mỗi lần gọi — icon phải sống lâu hơn 1 mùa). Wire vào
+      `api.py::_serialize_enemy` → field `icon_url` (None nếu miss, không raise). `app.js` render
+      `<img class="enemy__icon">` trong `.enemy__name-group` nếu có `icon_url`.
+    - **Việt hoá** (`app/vi_localize.py`, mới) — **không dùng AI/LLM**, đúng quyết định Architecture.md
+      ("thuần code, không dùng AI"): 2 cơ chế tách biệt —
+      1. `target`/`level_raw`/`advantage`: substring-replace nhãn template cố định lặp lại mỗi Act
+         ("Easy Mode", "Defeat all opponents", "X reactions have an advantage"...) — an toàn vì
+         là từ vựng cố định, không phải câu văn tự do.
+      2. `description`/`stage_effects`: exact-match dict `TEXT_VI` (cùng convention `enemy_data.py`
+         — "chỉ hardcode đã xác nhận"), vì đây là văn Fandom editor tự viết, không phải chuỗi gốc
+         game, không có cách dịch mảnh an toàn nếu không dùng AI. Text chưa có trong dict → giữ
+         nguyên tiếng Anh (không crash, không dịch sai). Tên nguyên tố/phản ứng (Pyro, Electro-
+         Charged...) **cố tình không dịch** — khớp convention sẵn có trong `enemy_data.py` (note
+         tiếng Việt vẫn giữ tên nguyên tố tiếng Anh).
+      Wire vào `api.py`: `_serialize_act`/`_serialize_battle` gọi `localize()` (mechanism 2),
+      `_serialize_variant` gọi `localize(..., short=True)` (mechanism 1).
+    - Test mới: `tests/test_vi_localize.py` (7 test), `tests/test_enemy_icons.py` (3 test, mock
+      `requests.get` + redirect `ICON_CACHE_FILE` sang temp dir — không đụng cache thật/mạng).
+      `tests/test_api.py` cập nhật: patch `get_enemy_icon_url` (tránh gọi mạng thật khi test), sửa
+      assertion `target` theo bản dịch mới, và fix riêng 1 test cũ đã lỗi thời (`test_root_is_not_
+      a_500_when_no_index` giả định `static/` rỗng — sai từ khi Task 8 thêm `index.html`, `GET /`
+      giờ trả 200 chứ không phải 404 — đổi tên thành `test_root_is_not_a_500`, assert 200).
+      **Full suite: 32/32 pass offline** (không tính network thật, sandbox này không có
+      `genshin-impact.fandom.com` trong allowlist mạng nên không smoke-test `/api/theater` qua
+      server thật được — verify trên máy Windows có mạng khi chạy `run.bat`).
+
+- [ ] Task 10–12 — Task 10 `run.bat` (nhớ `PYTHONUTF8=1` trước `uvicorn`) → Task 11 `README.md` +
+      `pyproject.toml` → Task 12 error UI polish. Task 9 cần thêm 1 bước test thủ công còn lại:
+      mở `localhost:8000` thật bằng browser (Windows, có mạng) để xác nhận accordion/badge/wiki
+      markup hiển thị đúng bằng mắt — `test-app.html` mới chỉ verify DOM structure, chưa verify
+      CSS áp đúng trong browser thật.
 
 ## Known Bugs
 
-- Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (17 test) đều pass offline.
+- Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (32 test) đều pass offline.
   Lưu ý dài hạn: `theater_collector.py` parse wikitext seasonal — mùa sau wiki có thể đổi cấu
   trúc `{{Domain Enemies}}` và làm gãy parser; khi đó cần re-test thủ công Task 2 + curl thật
   `/api/theater` (cần mạng), không có test tự động cho phần fetch thật.
-- **Cho Task 9 (frontend) — markup thô trong JSON**: API serialize raw wiki markup nên `target`,
-  `level_raw` chứa `<br>` (HTML), `stage_effects` chứa `'''bold'''` (wiki markup). Frontend
-  phải xử lý khi render: `<br>` → xuống dòng/dấu phân cách, `'''...'''` → in đậm hoặc strip.
-  Không xử lý ở backend (giữ API trả raw để Presentation tự định dạng, đúng kiến trúc 4 lớp).
+- **Việt hoá (Task 9.5) — coverage một phần, có chủ đích**: `TEXT_VI` trong `vi_localize.py`
+  chỉ dịch text đã hardcode; Act/Arcana Challenge mới xuất hiện mùa sau sẽ hiện tiếng Anh cho
+  đến khi ai đó thêm bản dịch tay vào dict (đúng convention `enemy_data.py`). Đây là quyết định
+  đã chốt (không dùng AI), không phải bug — xem "Decisions" bên dưới.
 
 ## Decisions
 
@@ -124,6 +186,11 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
   production code. Đây là lý do `run.bat` (Task 10) **bắt buộc** set `PYTHONUTF8=1` trước khi
   `uvicorn` — nếu quên, server 500 ngay lần fetch đầu. Đã verify: `PYTHONUTF8=1 uvicorn
   app.main:app` → `/api/theater` HTTP 200, crawl thật trả 12 act, note tiếng Việt sạch.
+- **Task 9.5 — không dùng AI/LLM cho việt hoá**: giữ đúng quyết định Architecture.md ("phần này
+  vốn đã không dùng LLM"). Việt hoá bằng substring-replace (nhãn cố định) + exact-match dict
+  (văn tự do, hardcode tay từng entry) thay vì gọi Gemini/model nào dịch tự động — đổi lại là
+  coverage một phần (xem Known Bugs), nhưng không kéo thêm dependency AI/API key vào project vốn
+  chủ đích "thuần code".
 - **HTTP 422 cho `TheaterDataError` (Task 7)** — chọn 422 (Unprocessable Entity) thay vì 409 vì
   request hợp lệ nhưng dữ liệu mùa hiện tại chưa tạo ra được (vd wiki chưa có `Battles` cho tháng
   mới). 422 tách biệt với lỗi server generic (500) và bad request (400), mang `detail` text gốc

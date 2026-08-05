@@ -96,6 +96,9 @@
     </footer>
   </main>
 
-  <!-- app.js (Task 9) fetches /api/theater and renders the accordion. Not part of Task 8. -->
+  <!-- app.js fetches /api/theater and renders the accordion (classic script,
+       not type="module", so its top-level functions are reachable from
+       test-app.html for the fixture-based DOM test). -->
+  <script src="app.js"></script>
 </body>
 </html>

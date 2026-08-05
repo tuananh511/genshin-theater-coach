@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.enemy_icons import get_enemy_icon_url
 from app.theater_collector import TheaterDataError
 from app.theater_pipeline import get_theater_data
 from app.theater_planner import (
@@ -30,6 +31,7 @@ from app.theater_planner import (
     VariantWarning,
     generate_theater_warnings,
 )
+from app.vi_localize import localize
 
 router = APIRouter()
 
@@ -46,15 +48,18 @@ def _serialize_enemy(e: EnemyWarning) -> dict:
         "avoid": e.avoid,
         "note": e.note,
         "unknown": e.unknown,
+        "icon_url": get_enemy_icon_url(e.enemy_name),  # Task 9.5: None if not found — cosmetic only
     }
 
 
 def _serialize_variant(v: VariantWarning) -> dict:
     return {
         "variant_index": v.variant_index,  # 1-based
-        "target": v.target,
-        "level_raw": v.level_raw,
-        "advantage": v.advantage,
+        # Task 9.5: short template labels get substring-substituted to VN
+        # (see vi_localize.py — safe because these are fixed vocabulary).
+        "target": localize(v.target, short=True),
+        "level_raw": localize(v.level_raw, short=True),
+        "advantage": localize(v.advantage, short=True),
         "waves": [[_serialize_enemy(e) for e in wave] for wave in v.waves],
     }
 
@@ -62,7 +67,9 @@ def _serialize_variant(v: VariantWarning) -> dict:
 def _serialize_battle(b: BattleWarning) -> dict:
     return {
         "battle_name": b.battle_name,
-        "stage_effects": b.stage_effects,
+        # Task 9.5: exact-match hand-translated lookup, falls back to
+        # English untouched if not yet in vi_localize.TEXT_VI.
+        "stage_effects": [localize(e) for e in b.stage_effects],
         "variants": [_serialize_variant(v) for v in b.variants],
     }
 
@@ -70,7 +77,7 @@ def _serialize_battle(b: BattleWarning) -> dict:
 def _serialize_act(a: ActWarning) -> dict:
     return {
         "act_name": a.act_name,
-        "description": a.description,
+        "description": localize(a.description),  # Task 9.5: same exact-match lookup
         "battles": [_serialize_battle(b) for b in a.battles],
     }
 

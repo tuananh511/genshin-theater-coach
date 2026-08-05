@@ -69,17 +69,20 @@ def test_health_returns_ok() -> None:
     assert resp.json() == {"status": "ok"}
 
 
-def test_root_is_not_a_500_when_no_index() -> None:
-    # Task 6 criterion: with static/ empty (Task 8 not done yet, no index.html),
-    # GET / must not be a 500 — a clean 404 is the accepted interim.
+def test_root_is_not_a_500() -> None:
+    # Task 6 criterion was "not a 500 while static/ is empty (pre-Task 8)".
+    # Task 8 has since added static/index.html, so the interim 404 no longer
+    # applies here — just assert the general "never a bare 500" contract.
     with TestClient(main_app) as client:
         resp = client.get("/")
     assert resp.status_code != 500, f"GET / must not 500: {resp.status_code} {resp.text}"
-    assert resp.status_code == 404, f"expected 404 for empty static dir, got {resp.status_code}"
+    assert resp.status_code == 200, f"expected 200 now that static/index.html exists, got {resp.status_code}"
 
 
 def test_get_theater_serializes_warnings() -> None:
-    with patch("app.api.get_theater_data", return_value=(PERIOD, [_fake_act()])):
+    # icon lookup hits the network (Task 9.5) — patch it out so this test stays offline.
+    with patch("app.api.get_theater_data", return_value=(PERIOD, [_fake_act()])), \
+         patch("app.api.get_enemy_icon_url", return_value=None):
         with TestClient(main_app) as client:
             resp = client.get("/api/theater")
 
@@ -98,8 +101,10 @@ def test_get_theater_serializes_warnings() -> None:
     variant = battle["variants"][0]
     assert variant["variant_index"] == 1
     assert variant["advantage"] == "Hydro"
-    assert variant["target"] == "Defeat all opponents"
-    assert variant["level_raw"] == "Lv. 90"
+    # Task 9.5: target/level_raw go through vi_localize.localize(short=True) —
+    # "Defeat all opponents" is a known template phrase and gets translated.
+    assert variant["target"] == "Đánh bại tất cả đối thủ"
+    assert variant["level_raw"] == "Lv. 90"  # no matching phrase — stays as-is
 
     wave = variant["waves"][0]
     assert len(wave) == 2, "fixture has 2 enemies in the single wave"
@@ -130,7 +135,8 @@ def test_theater_data_error_maps_to_422_not_500() -> None:
 
 
 def test_force_refresh_is_forwarded() -> None:
-    with patch("app.api.get_theater_data", return_value=(PERIOD, [_fake_act()])) as mock_pipe:
+    with patch("app.api.get_theater_data", return_value=(PERIOD, [_fake_act()])) as mock_pipe, \
+         patch("app.api.get_enemy_icon_url", return_value=None):
         with TestClient(main_app) as client:
             resp = client.get("/api/theater?force_refresh=true")
 
@@ -141,7 +147,7 @@ def test_force_refresh_is_forwarded() -> None:
 def main() -> None:
     tests = [
         test_health_returns_ok,
-        test_root_is_not_a_500_when_no_index,
+        test_root_is_not_a_500,
         test_get_theater_serializes_warnings,
         test_theater_data_error_maps_to_422_not_500,
         test_force_refresh_is_forwarded,

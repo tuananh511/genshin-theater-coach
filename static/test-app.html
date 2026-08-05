@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Task 9 — test app.js (renderActs)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+    #acts-fixture { display: none; } /* hidden container app.js renders into; not the real page */
+  </style>
+</head>
+<body>
+  <h1>Task 9 — Test render (fixture cố định, không gọi API thật)</h1>
+  <div id="results"></div>
+
+  <!-- Container app.js renders into. Hidden — this page is a test harness, not the real UI. -->
+  <section id="acts-fixture"></section>
+
+  <!-- app.js as a classic script exposes buildActEl/renderActs etc. at top-level scope. -->
+  <script src="app.js"></script>
+  <script>
+    // ---- Fixed fixture (shape matches app/api.py's GET /api/theater JSON) ----
+    const fixture = {
+      period_title: "Imaginarium Theater/Seasons/TEST",
+      acts: [
+        {
+          act_name: "Act I",
+          description: "Act mẫu 1",
+          battles: [
+            {
+              battle_name: "Đối luyện I",
+              stage_effects: ["'''Hiệu ứng in đậm''' bình thường"],
+              variants: [
+                {
+                  variant_index: 1,
+                  target: "Tiêu diệt quái",
+                  level_raw: "Lv. 70",
+                  advantage: "Hydro",
+                  waves: [
+                    [
+                      { enemy_name: "Slime Lôi", count: 3, aura: "Sắc bén", is_bounty_target: false,
+                        use: ["Cryo", "Nham"], avoid: ["Thảo"], note: "", unknown: false },
+                      { enemy_name: "Hilichurl Cung", count: 1, aura: null, is_bounty_target: false,
+                        use: ["Phong"], avoid: [], note: "", unknown: false },
+                    ],
+                  ],
+                },
+                {
+                  variant_index: 2,
+                  target: "Sinh tồn",
+                  level_raw: "Lv. 80",
+                  advantage: "Nham",
+                  waves: [
+                    [
+                      { enemy_name: "Quái Lạ ABC", count: -1, aura: null, is_bounty_target: false,
+                        use: [], avoid: [], note: "", unknown: true },
+                    ],
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          act_name: "Act II",
+          description: null,
+          battles: [
+            {
+              battle_name: "Đối luyện II-A",
+              stage_effects: [],
+              variants: [
+                {
+                  variant_index: 1,
+                  target: null,
+                  level_raw: "Lv. 90",
+                  advantage: "Thuỷ",
+                  waves: [
+                    [
+                      { enemy_name: "Fatui Pyro Agent", count: 1, aura: "Vô úy", is_bounty_target: false,
+                        use: ["Thuỷ"], avoid: ["Băng"], note: "Ghi chú test", unknown: false },
+                    ],
+                  ],
+                },
+              ],
+            },
+            {
+              battle_name: "Đối luyện II-B",
+              stage_effects: ["Hiệu ứng thường"],
+              variants: [
+                {
+                  variant_index: 1,
+                  target: "Bảo vệ mục tiêu",
+                  level_raw: "Lv. 90",
+                  advantage: "Phong",
+                  waves: [
+                    [
+                      { enemy_name: "Boss Bounty", count: 1, aura: null, is_bounty_target: true,
+                        use: ["Lôi"], avoid: [], note: "", unknown: false },
+                      { enemy_name: "Quái Lạ XYZ", count: 2, aura: null, is_bounty_target: false,
+                        use: [], avoid: [], note: "", unknown: true },
+                    ],
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    // Expected counts, computed by hand from the fixture above.
+    const expected = { acts: 2, battles: 3, variants: 4, enemies: 6, unknown: 2 };
+
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    // ---- Run render ----
+    const container = document.getElementById("acts-fixture");
+    renderActs(container, fixture.acts);
+
+    // ---- Assertions ----
+    const actEls = container.querySelectorAll(".act");
+    report("Số lượng Act", actEls.length === expected.acts,
+      `got ${actEls.length}, want ${expected.acts}`);
+
+    const battleEls = container.querySelectorAll(".battle");
+    report("Số lượng Battle", battleEls.length === expected.battles,
+      `got ${battleEls.length}, want ${expected.battles}`);
+
+    const variantEls = container.querySelectorAll(".variant");
+    report("Số lượng Variant", variantEls.length === expected.variants,
+      `got ${variantEls.length}, want ${expected.variants}`);
+
+    const enemyEls = container.querySelectorAll(".enemy");
+    report("Số lượng Enemy", enemyEls.length === expected.enemies,
+      `got ${enemyEls.length}, want ${expected.enemies}`);
+
+    const unknownEls = container.querySelectorAll(".enemy--unknown");
+    report("Số lượng Enemy unknown=true", unknownEls.length === expected.unknown,
+      `got ${unknownEls.length}, want ${expected.unknown}`);
+
+    let unknownNoteOk = unknownEls.length > 0;
+    unknownEls.forEach((el) => {
+      const note = el.querySelector(".enemy__unknown-note");
+      if (!note || note.textContent !== "Chưa có dữ liệu về quái tên này.") {
+        unknownNoteOk = false;
+      }
+      if (el.querySelector(".enemy__badges")) {
+        unknownNoteOk = false; // unknown enemy must NOT render use/avoid badges
+      }
+    });
+    report("Enemy unknown hiển thị đúng dòng 'chưa có dữ liệu', không có badge use/avoid",
+      unknownNoteOk);
+
+    // Wiki markup: '''bold''' in stage_effects -> <strong>, not literal quotes.
+    const firstEffectEl = container.querySelector(".stage-effects__item");
+    const boldOk = firstEffectEl && firstEffectEl.querySelector("strong") &&
+      firstEffectEl.querySelector("strong").textContent === "Hiệu ứng in đậm" &&
+      !firstEffectEl.innerHTML.includes("'''");
+    report("Wiki markup '''bold''' trong stage_effects -> <strong>, không còn dấu nháy", boldOk,
+      firstEffectEl ? firstEffectEl.innerHTML : "no element");
+
+    // Known-enemy badges: use/avoid rendered, bounty badge only when is_bounty_target.
+    const bountyBadges = container.querySelectorAll(".badge--bounty");
+    report("Badge bounty chỉ xuất hiện đúng 1 lần (Boss Bounty)", bountyBadges.length === 1,
+      `got ${bountyBadges.length}`);
+
+    const allPass = resultsEl.querySelectorAll(".fail").length === 0;
+    const summary = document.createElement("h2");
+    summary.textContent = allPass ? "✅ TẤT CẢ PASS" : "❌ CÓ TEST FAIL";
+    summary.style.color = allPass ? "#0a7a2f" : "#b00020";
+    resultsEl.prepend(summary);
+  </script>
+</body>
+</html>

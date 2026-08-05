@@ -446,6 +446,22 @@ button {
   flex-wrap: wrap;
 }
 
+.enemy__name-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.enemy__icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  flex-shrink: 0;
+}
+
 .enemy__name {
   font-weight: 600;
   font-size: 13.5px;
