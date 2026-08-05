@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Genshin Theater Coach</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- App header: sticky, vibrancy, macOS window chrome feel -->
+  <header class="app-header">
+    <div class="app-header__inner">
+      <h1 class="app-title">
+        <span class="app-title__icon" aria-hidden="true">🎭</span>
+        Genshin Theater Coach
+      </h1>
+      <p class="app-subtitle">Cảnh báo counter nguyên tố theo mùa — Imaginarium Theater</p>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- Season bar: current period title + refresh-season button -->
+    <section class="season-bar">
+      <div class="season-bar__period">
+        <span class="season-bar__label">Mùa</span>
+        <span class="season-bar__value" id="period-title">—</span>
+      </div>
+      <button type="button" class="btn btn--refresh" id="btn-refresh">
+        <span class="btn__icon" aria-hidden="true">↻</span>
+        <span class="btn__label">Cập nhật mùa mới</span>
+      </button>
+    </section>
+
+    <!-- Status region: loading spinner / error message / empty state.
+         Populated by app.js (Task 9 / 12). Empty and hidden by default. -->
+    <section class="status status--hidden" id="status" role="status" aria-live="polite"></section>
+
+    <!-- Acts accordion container. Task 9 (app.js) replaces this innerHTML
+         with real data from GET /api/theater. The sample <article> below is a
+         static placeholder so the macOS styling of every nest level
+         (act -> battle -> variant -> wave -> enemy + badges) can be verified
+         in the browser before any JS is wired. -->
+    <section class="acts" id="acts">
+      <!-- BEGIN static demo card — replaced by app.js in Task 9 -->
+      <article class="act" data-demo="placeholder">
+        <button type="button" class="act__header">
+          <span class="act__name">Act I<sup class="tag tag--demo">demo</sup></span>
+          <span class="act__chevron" aria-hidden="true">▸</span>
+        </button>
+        <div class="act__body">
+          <p class="act__desc">Mô tả của act — sample placeholder do Task 8 dựng, sẽ bị app.js (Task 9) thay bằng dữ liệu thật.</p>
+
+          <section class="battle">
+            <h3 class="battle__name">Battle: Đối luyện I</h3>
+            <ul class="stage-effects">
+              <li class="stage-effects__item">'''Sample stage effect'''</li>
+            </ul>
+
+            <section class="variant">
+              <div class="variant__meta">
+                <span class="variant__index">Biến thể 1</span>
+                <span class="variant__chip"><span class="chip__label">Lợi thế</span> Hydro</span>
+                <span class="variant__chip"><span class="chip__label">Cấp</span> Lv. 70</span>
+                <span class="variant__chip"><span class="chip__label">Mục tiêu</span> Tiêu diệt quái</span>
+              </div>
+
+              <div class="wave">
+                <div class="wave__label">Wave 1</div>
+                <div class="enemy enemy--has-data">
+                  <div class="enemy__head">
+                    <span class="enemy__name">Slime Lôi ×3</span>
+                    <span class="enemy__aura">aura: Sắc bén</span>
+                  </div>
+                  <div class="enemy__badges">
+                    <span class="badge badge--use">Dùng: Cryo / Nham</span>
+                    <span class="badge badge--avoid">Tránh: Thảo</span>
+                    <span class="badge badge--bounty" title="Mục tiêu bounty">⚠️ Bounty</span>
+                  </div>
+                </div>
+                <div class="enemy enemy--unknown">
+                  <div class="enemy__head">
+                    <span class="enemy__name">Quái không rõ ×2</span>
+                  </div>
+                  <p class="enemy__unknown-note">Chưa có dữ liệu về quái tên này.</p>
+                </div>
+              </div>
+            </section>
+          </section>
+        </div>
+      </article>
+      <!-- END static demo card -->
+    </section>
+
+    <footer class="app-footer">
+      <span>Local app · dữ liệu crawl từ genshin-impact.fandom.com</span>
+    </footer>
+  </main>
+
+  <!-- app.js (Task 9) fetches /api/theater and renders the accordion. Not part of Task 8. -->
+</body>
+</html>

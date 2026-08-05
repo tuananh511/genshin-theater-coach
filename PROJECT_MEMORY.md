@@ -44,9 +44,23 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       curl `/api/theater` → HTTP 200, crawl thật fandom wiki mùa `2026-08-01` trả 12 act đầy đủ
       (Act 9 có `is_bounty_target: true`, quái lạ `unknown: true`, note tiếng Việt serialize sạch).
       `/`, `/api/health`, `/docs` đều 200/404 đúng. Toàn test suite: 17/17 pass (4+4+4+5).
-- [ ] Task 8–12 — tiếp theo là Presentation: Task 8 (`static/index.html` + `style.css` macOS) →
-      Task 9 (`app.js` render accordion) → Task 10 `run.bat` → Task 11 README/pyproject → Task 12
-      error UI. Sau Task 8/9 cần test thủ công bằng browser (không có test tự động cho frontend).
+- [x] **Task 8** — `static/index.html` + `static/style.css` (macOS-style: `-apple-system` font
+      stack, header sticky có backdrop-filter vibrancy, card bo góc + shadow đa lớp, badge
+      use/avoid/bounty, chip variant, badge unknown, responsive `@media(max-width:640px)` +
+      `prefers-reduced-motion`). Khung HTML có 1 `<article class="act" data-demo="placeholder">`
+      tĩnh che đủ mọi cấp lồng (act→battle→variant→wave→enemy+badges) để verify CSS trước khi có
+      JS. `#status` + `#acts` + `#btn-refresh` + `#period-title` có id cho Task 9 móc vào; chưa có
+      `app.js`. **Verify thật:** `PYTHONUTF8=1 uvicorn app.main:app` → `GET /` HTTP 200 `text/html`
+      4462 bytes (= `index.html`, không còn 404 như Task 6), `GET /style.css` HTTP 200 `text/css`
+      11536 bytes (mimeType đúng), `GET /api/health` 200. Test thủ công browser (layout demo card +
+      responsive thu hẹp cửa sổ): CSS dùng `max-width:880px` + `flex-wrap` ở các vùng dễ tràn
+      (`season-bar`, `variant__meta`, `enemy__head`, `enemy__badges`) — user mở `localhost:8000`
+      xác nhận trực quan. File demo chứa `'''Sample stage effect'''` (wiki markup) + `aura: Sắc bén`
+      làm mẫu, Task 9 thay bằng data thật từ `/api/theater`.
+- [ ] Task 9–12 — sau Task 8: Task 9 (`static/app.js` fetch `/api/theater` + render accordion,
+      xử lý wiki markup `<br>`/`'''bold'''` per Known Bug) → Task 10 `run.bat` (nhớ `PYTHONUTF8=1`
+      trước `uvicorn`) → Task 11 `README.md` + `pyproject.toml` → Task 12 error UI. Sau Task 9
+      cần test thủ công bằng browser (không có test tự động cho frontend).
 
 ## Known Bugs
 
