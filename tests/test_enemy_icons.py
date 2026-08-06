@@ -44,9 +44,40 @@ def test_fetch_and_cache_hit() -> None:
         assert url1 == "https://example/icon.png"
         assert url2 == "https://example/icon.png"
         # Task 9.6: 1 call for the pageimages query + 1 warm-up GET of the
-        # thumbnail itself — both only on the first (cache-miss) lookup.
-        assert mock_get.call_count == 2, "cache-hit lookup must not touch the network again"
-        assert json.loads(cache_file.read_text(encoding="utf-8")) == {"Wilderness Exile": "https://example/icon.png"}
+        # thumbnail itself. Task 9.8: the 2nd lookup is a cache hit that is
+        # already warmed, so it must not touch the network again either.
+        assert mock_get.call_count == 2, "already-warmed cache hit must not touch the network again"
+        assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+            "Wilderness Exile": {"url": "https://example/icon.png", "warmed": True}
+        }
+
+
+def test_stale_pre_98_cache_entry_gets_warmed_on_hit() -> None:
+    """Task 9.8 regression: an enemy_icons.json written before Task 9.8 (or
+    before Task 9.6 entirely) stores the icon URL as a raw string with no
+    `warmed` field. This is exactly the real-world bug report — those
+    entries were never warmed and stayed broken forever because the old
+    cache-hit branch returned early without ever checking. A cache hit on
+    such an entry must now warm it (and only once — a 2nd hit is a no-op)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cache_file = Path(tmp) / "enemy_icons.json"
+        cache_file.write_text(
+            json.dumps({"Wilderness Exile": "https://example/icon.png"}), encoding="utf-8"
+        )
+        with patch.object(enemy_icons, "ICON_CACHE_FILE", cache_file), \
+             patch("app.enemy_icons.requests.get", return_value=MagicMock()) as mock_get:
+            url1 = enemy_icons.get_enemy_icon_url("Wilderness Exile")
+            url2 = enemy_icons.get_enemy_icon_url("Wilderness Exile")
+
+        assert url1 == "https://example/icon.png"
+        assert url2 == "https://example/icon.png"
+        # Only the warm-up GET of the existing URL — never a re-fetch from
+        # the pageimages API, the URL was already known.
+        assert mock_get.call_count == 1
+        assert mock_get.call_args_list[0].args[0] == "https://example/icon.png"
+        assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+            "Wilderness Exile": {"url": "https://example/icon.png", "warmed": True}
+        }
 
 
 def test_thumbnail_warm_up_hits_the_icon_url_itself() -> None:
@@ -82,7 +113,13 @@ def test_warm_up_failure_does_not_break_lookup() -> None:
             url = enemy_icons.get_enemy_icon_url("Wilderness Exile")
 
         assert url == "https://example/icon.png"
-        assert json.loads(cache_file.read_text(encoding="utf-8")) == {"Wilderness Exile": "https://example/icon.png"}
+        # _warm_up_thumbnail() swallows its own ConnectionError internally, so
+        # from get_enemy_icon_url's point of view the warm-up call completed
+        # (best-effort) and is marked warmed regardless of network outcome —
+        # matches the "never crash over a cosmetic icon" spirit of this module.
+        assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+            "Wilderness Exile": {"url": "https://example/icon.png", "warmed": True}
+        }
 
 
 def test_missing_thumbnail_caches_none() -> None:
@@ -94,7 +131,9 @@ def test_missing_thumbnail_caches_none() -> None:
 
         assert url is None
         assert mock_get.call_count == 1, "no thumbnail URL -> nothing to warm up, no 2nd call"
-        assert json.loads(cache_file.read_text(encoding="utf-8")) == {"Some Enemy With No Wiki Image": None}
+        assert json.loads(cache_file.read_text(encoding="utf-8")) == {
+            "Some Enemy With No Wiki Image": {"url": None, "warmed": False}
+        }
 
 
 def test_network_error_returns_none_not_raise() -> None:
@@ -109,6 +148,7 @@ def test_network_error_returns_none_not_raise() -> None:
 def main() -> None:
     tests = [
         test_fetch_and_cache_hit,
+        test_stale_pre_98_cache_entry_gets_warmed_on_hit,
         test_thumbnail_warm_up_hits_the_icon_url_itself,
         test_warm_up_failure_does_not_break_lookup,
         test_missing_thumbnail_caches_none,

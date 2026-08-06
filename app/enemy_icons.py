@@ -30,6 +30,23 @@ frontend — so by the time a browser asks for it, Fandom has already finished
 generating it. Best-effort: failure here is silently ignored, same spirit as
 everything else in this module — a slow/failed warm-up just means the old
 race is still possible for that one enemy, not a crash.
+
+Task 9.8 — bug report: icon vẫn không hiện lần đầu / F5, chỉ hiện sau khi
+paste URL thẳng vào address bar. Root cause: Task 9.6 chỉ gọi
+`_warm_up_thumbnail()` trên nhánh **cache-miss** (`get_enemy_icon_url` trả về
+sớm ngay khi `enemy_name in cache`, không đụng tới warm-up). Vì cache này
+**"CACHED INDEFINITELY"** (xem docstring trên) và hầu hết enemy đã có sẵn
+trong `cache/theater/enemy_icons.json` **từ trước khi Task 9.6 tồn tại**,
+mọi lần gọi sau đó với các enemy đó luôn đi nhánh cache-hit → không bao giờ
+được warm — bug y hệt trước khi có Task 9.6, chỉ khác là chỉ *enemy hoàn
+toàn mới* (chưa từng có trong cache) mới được warm đúng. Fix: cache value
+đổi từ `str | None` sang `{"url": str | None, "warmed": bool}`, và cache-hit
+giờ cũng warm (rồi đánh dấu `warmed: true`) nếu chưa từng được warm — vẫn giữ
+đúng tinh thần "network hit chỉ 1 lần/enemy trong suốt vòng đời cache", chỉ
+sửa lại *khi nào* lần warm đó xảy ra. Entry cache cũ (giá trị thô là
+`str | None`, chưa có field `warmed`) được tự nhận diện là "chưa warm" khi
+đọc file — không cần xoá tay `enemy_icons.json` cũ, tự nâng cấp dần khi mỗi
+enemy được yêu cầu lại.
 """
 from __future__ import annotations
 
@@ -47,16 +64,27 @@ def _ensure_dir() -> None:
     ICON_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
-def _load_cache() -> dict[str, str | None]:
+def _normalize_entry(raw: dict | str | None) -> dict:
+    """Task 9.8: accept both the current ``{"url", "warmed"}`` shape and the
+    pre-Task-9.8 raw ``str | None`` shape (still sitting in anyone's existing
+    enemy_icons.json on disk) — old entries come back ``warmed=False`` so the
+    next cache-hit finally warms them instead of silently staying broken."""
+    if isinstance(raw, dict):
+        return {"url": raw.get("url"), "warmed": bool(raw.get("warmed"))}
+    return {"url": raw, "warmed": False}
+
+
+def _load_cache() -> dict[str, dict]:
     if ICON_CACHE_FILE.exists():
         try:
-            return json.loads(ICON_CACHE_FILE.read_text(encoding="utf-8"))
+            raw = json.loads(ICON_CACHE_FILE.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             return {}
+        return {name: _normalize_entry(entry) for name, entry in raw.items()}
     return {}
 
 
-def _save_cache(data: dict[str, str | None]) -> None:
+def _save_cache(data: dict[str, dict]) -> None:
     _ensure_dir()
     ICON_CACHE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -101,14 +129,29 @@ def _warm_up_thumbnail(url: str) -> None:
 
 
 def get_enemy_icon_url(enemy_name: str) -> str | None:
-    """Cached lookup: network hit only the first time this enemy_name is ever
-    seen (not per-season, not per-request)."""
+    """Cached lookup: the `pageimages` network call only happens the first
+    time this enemy_name is ever seen (not per-season, not per-request).
+
+    Task 9.8: the warm-up GET is independent of that — it must run exactly
+    once per enemy over the cache's lifetime, but it can legitimately still
+    be pending on a cache *hit* (an entry saved before Task 9.6, or one whose
+    warm-up failed last time), so it is checked on every call regardless of
+    hit/miss."""
     cache = _load_cache()
     if enemy_name in cache:
-        return cache[enemy_name]
+        entry = cache[enemy_name]
+        if entry["url"] and not entry["warmed"]:
+            _warm_up_thumbnail(entry["url"])
+            entry["warmed"] = True
+            cache[enemy_name] = entry
+            _save_cache(cache)
+        return entry["url"]
+
     url = _fetch_icon_url(enemy_name)
+    warmed = False
     if url:
         _warm_up_thumbnail(url)
-    cache[enemy_name] = url
+        warmed = True
+    cache[enemy_name] = {"url": url, "warmed": warmed}
     _save_cache(cache)
     return url

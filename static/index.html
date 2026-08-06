@@ -65,7 +65,9 @@
       </p>
 
       <form class="roster-form" id="roster-form">
-        <input type="text" id="roster-input-name" class="roster-form__input" placeholder="Tên nhân vật" required />
+        <input type="text" id="roster-input-name" class="roster-form__input" placeholder="Tên nhân vật"
+               list="character-datalist" autocomplete="off" required />
+        <datalist id="character-datalist"></datalist>
         <input type="text" id="roster-input-element" class="roster-form__input roster-form__input--narrow" placeholder="Hệ (vd. Cryo)" required />
         <label class="roster-form__checkbox">
           <input type="checkbox" id="roster-input-reserve" />

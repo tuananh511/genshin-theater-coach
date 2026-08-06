@@ -508,6 +508,36 @@ function renderTeamPlan(container, plan, roster) {
 
 const ROSTER_STORAGE_KEY = "gtc_roster_v1";
 let roster = [];
+
+// Task 9.8: character DB (GET /api/characters) for name-autocomplete +
+// auto-fill element. Best-effort only — an empty map just means the form
+// behaves exactly like before this feature existed (plain free-text entry).
+let characterByName = new Map();
+
+/** Populate the <datalist> and the name->element lookup map from
+ * GET /api/characters. Never throws — a failed fetch just leaves the form
+ * as plain free-text, same as before Task 9.8. */
+async function loadCharacterDb() {
+  const datalist = document.getElementById("character-datalist");
+  try {
+    const res = await fetch("/api/characters");
+    if (!res.ok) return;
+    const data = await res.json();
+    const characters = Array.isArray(data.characters) ? data.characters : [];
+    characterByName = new Map(characters.map((c) => [c.name, c]));
+    if (datalist) {
+      datalist.replaceChildren(
+        ...characters.map((c) => {
+          const opt = document.createElement("option");
+          opt.value = c.name;
+          return opt;
+        })
+      );
+    }
+  } catch {
+    // best-effort — network/parse failure just means no autocomplete this run
+  }
+}
 let lastActs = [];
 
 function loadRosterFromStorage() {
@@ -641,6 +671,21 @@ if (typeof document !== "undefined" && document.getElementById("btn-refresh")) {
   const rosterForm = document.getElementById("roster-form");
   if (rosterForm) {
     roster = loadRosterFromStorage();
+    loadCharacterDb();
+
+    // Task 9.8: exact-name match against the DB auto-fills the element
+    // field so picking from the datalist is a 1-field action. Typing a
+    // name that isn't in the DB (custom nickname, DB miss, etc.) leaves
+    // the element field exactly as free-text as it always was.
+    const nameInputEl = document.getElementById("roster-input-name");
+    const elementInputEl = document.getElementById("roster-input-element");
+    if (nameInputEl && elementInputEl) {
+      nameInputEl.addEventListener("input", () => {
+        const match = characterByName.get(nameInputEl.value.trim());
+        if (match && match.element) elementInputEl.value = match.element;
+      });
+    }
+
     rosterForm.addEventListener("submit", (evt) => {
       evt.preventDefault();
       const nameEl = document.getElementById("roster-input-name");

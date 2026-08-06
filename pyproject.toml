@@ -1,0 +1,24 @@
+[project]
+name = "genshin-theater-coach"
+version = "0.1.0"
+description = "Local web app: cảnh báo counter quái cho Imaginarium Theater (Genshin Impact)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "requests>=2.32.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "httpx>=0.27.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+# genshin-ai-agent/ la repo cu (con nam trong thu muc nay lam tham chieu, xem
+# .gitignore) co bo test rieng, khong tuong thich khi collect chung - gioi han
+# pytest chi quet tests/ cua project nay, khong de no tu do quet ca cay thu muc.
+testpaths = ["tests"]

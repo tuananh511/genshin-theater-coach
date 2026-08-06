@@ -8,6 +8,7 @@ __pycache__/
 .venv/
 venv/
 env/
+.pytest_cache/
 
 # --- Cache (local runtime data — theater_cache.py writes JSON here)
 cache/

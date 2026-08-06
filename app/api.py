@@ -6,6 +6,8 @@ Exposes two routes on an APIRouter that main.py mounts under ``/api``:
 - ``GET /api/health``        → ``{"status": "ok"}``
 - ``GET /api/theater``       → serialized theater warnings for the current season
   (optional ``?force_refresh=true`` to bypass cache and re-fetch).
+- ``GET /api/characters``    → ``{"characters": [...]}`` roster DB for the
+  frontend's name-autocomplete / auto-fill-element (Task 9.8).
 
 The theater route calls the domain layer:
   theater_pipeline.get_theater_data()  → (period_title, list[ActData])
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.character_data import get_character_roster
 from app.enemy_icons import get_enemy_icon_url
 from app.theater_collector import TheaterDataError
 from app.theater_pipeline import get_theater_data
@@ -86,6 +89,16 @@ def _serialize_act(a: ActWarning) -> dict:
 def health() -> dict:
     """Liveness probe — returns ok without touching network or cache."""
     return {"status": "ok"}
+
+
+@router.get("/characters")
+def get_characters() -> dict:
+    """Task 9.8: character roster DB for the frontend's name-autocomplete.
+    Best-effort — get_character_roster() never raises (falls back to stale
+    cache or an empty list on crawl/network failure), so this never 500s;
+    an empty list just means the frontend falls back to plain free-text
+    entry, same as before this feature existed."""
+    return {"characters": get_character_roster()}
 
 
 @router.get("/theater")

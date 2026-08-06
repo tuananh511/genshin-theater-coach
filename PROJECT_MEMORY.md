@@ -118,8 +118,38 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       `genshin-impact.fandom.com` trong allowlist mạng nên không smoke-test `/api/theater` qua
       server thật được — verify trên máy Windows có mạng khi chạy `run.bat`).
 
-- [ ] Task 10–12 — Task 10 `run.bat` (nhớ `PYTHONUTF8=1` trước `uvicorn`) → Task 11 `README.md` +
-      `pyproject.toml` → Task 12 error UI polish. Task 9 cần thêm 1 bước test thủ công còn lại:
+- [x] **Task 10** — `run.bat`: kiểm tra `uv` đã cài (`where uv`), `uv sync`, set `PYTHONUTF8=1`,
+      mở trình duyệt tới `http://localhost:8000` trong 1 cửa sổ `cmd` phụ ẩn (`start "" /min cmd
+      /c "timeout /t 2 >nul & start ... http://localhost:8000"`) rồi mới chạy `uv run uvicorn
+      app.main:app --port 8000` ở foreground. **Khác literal task text** ("chạy uvicorn sau đó
+      start browser" — không khả thi vì `uvicorn` block foreground mãi): browser phải mở **song
+      song** (delay 2s chờ server sẵn sàng) chứ không phải tuần tự sau khi uvicorn "chạy xong".
+      CRLF line ending (theo convention `genshin-ai-agent/run_gui.bat`), không dùng dấu tiếng
+      Việt trong `echo` (console Windows cp1252 mặc định không hiển đúng, khác với `print()` của
+      `app/` chạy dưới `PYTHONUTF8=1`).
+      Test: verify logic tương đương trên Linux sandbox (`PYTHONUTF8=1 uv run uvicorn ... &` rồi
+      `curl GET /` + `GET /api/health` → cả 2 đều 200) — không test được `.bat` thật (cần Windows),
+      user cần tự double-click verify trên máy Windows thật (tiêu chí Task 10 yêu cầu máy sạch).
+
+- [x] **Task 11** — `README.md` + `pyproject.toml`: khai báo dependency runtime (`fastapi`,
+      `uvicorn[standard]`, `requests`) + dev (`pytest`, `httpx` — `starlette.testclient` cần
+      `httpx`), `requires-python = ">=3.12"`, thêm `.python-version` (`3.12`, theo convention
+      `genshin-ai-agent/`). README: yêu cầu cài đặt, chạy nhanh qua `run.bat`, chạy thủ công +
+      lý do bắt buộc `PYTHONUTF8=1`, chạy test, sơ đồ cấu trúc thư mục.
+      **Bug thật bắt được lúc verify theo đúng README** (không phải đoán): `uv run pytest` (không
+      chỉ định thư mục, đúng như README hướng dẫn) tự động collect luôn
+      `genshin-ai-agent/tests/*` (repo cũ nằm cạnh trong cùng cây thư mục, xem `.gitignore`) →
+      4 file lỗi import (thiếu dependency LLM/DB của repo cũ, không cài trong project mới) →
+      `pytest` thoát với `Interrupted: 4 errors during collection`, không chạy được test nào cả.
+      Fix: thêm `testpaths = ["tests"]` vào `[tool.pytest.ini_options]` — giới hạn pytest chỉ quét
+      `tests/` của project này. Verify lại bằng clone giả lập thật (tar-copy sang thư mục sạch,
+      không mang theo `.venv`/`.git` cũ) → làm đúng từng bước README từ đầu (`uv sync` → `uv run
+      pytest` → `uv run uvicorn` → `curl GET /` + `GET /api/health`) → tất cả pass, khớp tiêu chí
+      Task 11 ("không bước nào bị thiếu hoặc sai lệnh"). Thêm `.pytest_cache/` vào `.gitignore`
+      (thiếu sót cũ, phát hiện khi chạy `uv run pytest` tạo thư mục rác chưa được ignore).
+
+- [ ] Task 12 — error UI polish (mock API trả lỗi 409/422 → hiển thị thông báo thân thiện, nút
+      "Cập nhật mùa mới" vẫn bấm lại được). Task 9 vẫn còn nợ 1 bước test thủ công:
       mở `localhost:8000` thật bằng browser (Windows, có mạng) để xác nhận accordion/badge/wiki
       markup hiển thị đúng bằng mắt — `test-app.html` mới chỉ verify DOM structure, chưa verify
       CSS áp đúng trong browser thật.
