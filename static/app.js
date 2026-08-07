@@ -309,18 +309,39 @@ function renderActs(container, acts) {
 // ---------------------------------------------------------------------------
 //
 // Grounded facts this planner relies on (verified via multiple independent
-// player guides, not guessed — see PROJECT_MEMORY.md Task 9.7 for sources):
+// player guides, not guessed — see PROJECT_MEMORY.md Task 9.7/9.10 for
+// sources):
 //   - Every character starts a Theater run with exactly 2 Vigor stacks.
-//   - Each Battle Event a character is fielded in consumes 1 Vigor stack;
-//     at 0 stacks that character can no longer be used for the rest of the
-//     run (short of a Rewind, which resets everything anyway).
+//   - Each ACT's Battle Event a character is fielded in consumes 1 Vigor
+//     stack; at 0 stacks that character can no longer be used for the rest
+//     of the run (short of a Rewind, which resets everything anyway).
 //   - The 4 boss ("Climactic Showdown") acts are Act 3, 6, 8, and 10.
-//
-// Modeling simplification (ours, not a verified game rule): we treat each
-// `battles[]` entry in an Act as exactly one Battle Event, and assume all
-// characters suggested for that event's team lose 1 Vigor together. Real
-// play may differ slightly (e.g. exact squad-swap rules); treat the Vigor
-// numbers here as planning guidance, not an exact simulator.
+//   - Task 9.10 (bug report — fixed a real modeling error, not a fact
+//     change): an Act's `battles[]` sub-entries named e.g. "Normal" /
+//     "Elite Assault" are ALTERNATIVE difficulty choices for the *same*
+//     single encounter — you pick and play exactly one, never both. The
+//     previous code treated every `battles[]` entry as its own sequential
+//     Battle Event, which could suggest a team, use it, then immediately
+//     suggest the *same* team again for the "other" battle in that Act and
+//     dock Vigor a 2nd time — e.g. 2→0 Vigor from a single Act. Confirmed
+//     via web search (see PROJECT_MEMORY.md): "Usually, there's either
+//     Battle: Normal or Battle: Elite" — a choice, not a sequence. Fixed:
+//     exactly one team + one Vigor cost per Act, regardless of how many
+//     `battles[]` alternatives it lists.
+//   - Task 9.10 (2nd bug report): at the very start of a run you only have
+//     the Opening/Trial Cast the game hands you — every other Alternate
+//     Cast member on your roster is obtained progressively via Companion
+//     Events/battle completions (and which one shows up is random), not
+//     available upfront. The previous code let Act 1's suggested team draw
+//     from the ENTIRE roster, which could suggest characters the player
+//     could not possibly have yet. Fixed: added an optional `starting` flag
+//     per roster member ("có sẵn từ đầu") — if the user has flagged at
+//     least one, Act 1's team is restricted to flagged members only. Acts
+//     2+ still use the full roster (by then at least one Companion
+//     Event has happened, but WHICH member joined is random and not
+//     something we can know/plan around without guessing game data — see
+//     CLAUDE.md "never guess game data" — so this stays an approximation,
+//     not a full unlock-timeline simulation).
 
 const BOSS_ACT_NAMES = new Set(["Act 3", "Act 6", "Act 8", "Act 10"]);
 const TEAM_SIZE = 4;
@@ -354,57 +375,73 @@ function matchesAdvantage(member, advantageLines) {
 
 /**
  * Pure planning function: acts (ActWarning[] from GET /api/theater) + roster
- * ({name, element, reserve}[]) -> per-act team suggestions with Vigor
- * tracking. No DOM, no fetch — testable directly from test-app.html.
+ * ({name, element, reserve, starting}[]) -> per-act team suggestions with
+ * Vigor tracking. No DOM, no fetch — testable directly from test-app.html.
  */
 function computeTeamPlan(acts, roster) {
   const vigor = new Map(roster.map((m) => [m.name, 2]));
   const planActs = [];
+  const anyStartingFlag = roster.some((m) => m.starting);
 
+  let actIndex = -1;
   for (const act of acts) {
     const battleCount = (act.battles || []).length;
     if (battleCount === 0) continue;
+    actIndex += 1; // only counts acts that actually have a battle to plan for
 
     const isBoss = BOSS_ACT_NAMES.has(act.act_name);
     const advantages = collectActAdvantages(act);
-    const battleTeams = [];
+    const wantReserve = isBoss;
+    // Task 9.10: only the very first planned Act is gated to Opening/Trial
+    // Cast — see module comment above for why later Acts aren't.
+    const requireStarting = actIndex === 0 && anyStartingFlag;
+
+    const available = roster.filter((m) => {
+      if ((vigor.get(m.name) || 0) <= 0) return false;
+      if (requireStarting && !m.starting) return false;
+      return true;
+    });
+    const sortByMatch = (a, b) =>
+      (matchesAdvantage(b, advantages) ? 1 : 0) - (matchesAdvantage(a, advantages) ? 1 : 0);
+
+    // Only dip into the fallback pool when the primary pool is completely
+    // empty — padding a team back up to TEAM_SIZE by pulling in a reserve
+    // character "just because there's room" would defeat the whole point
+    // of reserving them, even with a small roster.
+    const primaryPool = available.filter((m) => m.reserve === wantReserve).sort(sortByMatch);
+    const fallbackPool = available.filter((m) => m.reserve !== wantReserve).sort(sortByMatch);
+
+    let team;
     let usedFallback = false;
-
-    for (let i = 0; i < battleCount; i++) {
-      const available = roster.filter((m) => (vigor.get(m.name) || 0) > 0);
-      const wantReserve = isBoss;
-      const sortByMatch = (a, b) =>
-        (matchesAdvantage(b, advantages) ? 1 : 0) - (matchesAdvantage(a, advantages) ? 1 : 0);
-
-      // Only dip into the fallback pool when the primary pool is completely
-      // empty — padding a team back up to TEAM_SIZE by pulling in a reserve
-      // character "just because there's room" would defeat the whole point
-      // of reserving them, even with a small roster.
-      const primaryPool = available.filter((m) => m.reserve === wantReserve).sort(sortByMatch);
-      const fallbackPool = available.filter((m) => m.reserve !== wantReserve).sort(sortByMatch);
-
-      let team;
-      if (primaryPool.length > 0) {
-        team = primaryPool.slice(0, TEAM_SIZE);
-      } else if (fallbackPool.length > 0) {
-        team = fallbackPool.slice(0, TEAM_SIZE);
-        usedFallback = true;
-      } else {
-        team = [];
-      }
-
-      for (const m of team) vigor.set(m.name, (vigor.get(m.name) || 0) - 1);
-      battleTeams.push(team.map((m) => m.name));
+    if (primaryPool.length > 0) {
+      team = primaryPool.slice(0, TEAM_SIZE);
+    } else if (fallbackPool.length > 0) {
+      team = fallbackPool.slice(0, TEAM_SIZE);
+      usedFallback = true;
+    } else {
+      team = [];
     }
+
+    // Task 9.10: exactly one Vigor cost per Act, not once per battles[]
+    // alternative — see module comment above.
+    for (const m of team) vigor.set(m.name, (vigor.get(m.name) || 0) - 1);
+
+    // Informational only (not costed separately) — e.g. ["Normal", "Elite Assault"].
+    const battleOptions = (act.battles || []).map((b) => b.battle_name).filter(Boolean);
 
     planActs.push({
       actName: act.act_name,
       isBoss,
       advantages,
-      battleTeams,
+      team: team.map((m) => m.name),
+      battleOptions,
+      startingCastOnly: requireStarting,
+      startingCastHint: actIndex === 0 && !anyStartingFlag,
       warning:
-        battleTeams.some((t) => t.length === 0)
-          ? "Không còn nhân vật nào đủ Vigor — cần Companion Event để bổ sung."
+        team.length === 0
+          ? requireStarting
+            ? "Không nhân vật 'có sẵn từ đầu' nào còn Vigor — Act 1 chỉ chọn được từ Opening/Trial Cast."
+            : "Không còn nhân vật nào đủ Vigor — cần Companion Event để bổ sung."
           : usedFallback
           ? isBoss
             ? "Không đủ nhân vật để dành — phải dùng tạm nhân vật thường cho Act Boss này."
@@ -468,13 +505,31 @@ function renderTeamPlan(container, plan, roster) {
       card.appendChild(boon);
     }
 
-    act.battleTeams.forEach((team, i) => {
-      const row = document.createElement("p");
-      row.className = "plan-act__team";
-      const label = act.battleTeams.length > 1 ? `Trận ${i + 1}: ` : "Đội hình: ";
-      row.textContent = team.length > 0 ? `${label}${team.join(", ")}` : `${label}(thiếu nhân vật)`;
-      card.appendChild(row);
-    });
+    if (act.battleOptions.length > 1) {
+      const opts = document.createElement("p");
+      opts.className = "plan-act__battle-options";
+      opts.textContent = `Lựa chọn độ khó (chọn 1, không phải đánh cả hai): ${act.battleOptions.join(" / ")}`;
+      card.appendChild(opts);
+    }
+
+    if (act.startingCastOnly) {
+      const note = document.createElement("p");
+      note.className = "plan-act__starting-note";
+      note.textContent = "Act 1 chỉ gợi ý từ nhân vật đã đánh dấu \"có sẵn từ đầu\".";
+      card.appendChild(note);
+    } else if (act.startingCastHint) {
+      const note = document.createElement("p");
+      note.className = "plan-act__starting-note";
+      note.textContent =
+        "Mẹo: tick \"có sẵn từ đầu\" cho các nhân vật Opening/Trial Cast để gợi ý Act 1 sát thực tế hơn " +
+        "(mặc định coi cả đội hình đều dùng được ngay từ Act 1, có thể không đúng).";
+      card.appendChild(note);
+    }
+
+    const row = document.createElement("p");
+    row.className = "plan-act__team";
+    row.textContent = act.team.length > 0 ? `Đội hình: ${act.team.join(", ")}` : "Đội hình: (thiếu nhân vật)";
+    card.appendChild(row);
 
     if (act.warning) {
       const warn = document.createElement("p");
@@ -565,7 +620,10 @@ function renderRoster(container, list) {
 
     const label = document.createElement("span");
     label.className = "roster-list__label";
-    label.textContent = `${member.name} · ${member.element}${member.reserve ? " · giữ cho Boss" : ""}`;
+    label.textContent =
+      `${member.name} · ${member.element}` +
+      `${member.starting ? " · có sẵn từ đầu" : ""}` +
+      `${member.reserve ? " · giữ cho Boss" : ""}`;
     li.appendChild(label);
 
     const removeBtn = document.createElement("button");
@@ -691,10 +749,16 @@ if (typeof document !== "undefined" && document.getElementById("btn-refresh")) {
       const nameEl = document.getElementById("roster-input-name");
       const elementEl = document.getElementById("roster-input-element");
       const reserveEl = document.getElementById("roster-input-reserve");
+      const startingEl = document.getElementById("roster-input-starting");
       const name = nameEl.value.trim();
       const element = elementEl.value.trim();
       if (!name || !element) return;
-      roster.push({ name, element, reserve: reserveEl.checked });
+      roster.push({
+        name,
+        element,
+        reserve: reserveEl.checked,
+        starting: startingEl ? startingEl.checked : false,
+      });
       saveRosterToStorage();
       rosterForm.reset();
       refreshRosterUi();

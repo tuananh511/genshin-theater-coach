@@ -59,9 +59,12 @@
     <section class="roster-panel">
       <h2 class="roster-panel__title">Đội hình của bạn</h2>
       <p class="roster-panel__hint">
-        Thêm các nhân vật bạn có thể dùng cho mùa này. Tick "Để dành cho Boss"
-        cho các carry đầu tư cao — công cụ sẽ cố giữ Vigor của họ cho Act 3,
-        6, 8, 10 (4 Act Boss thật của Theater) thay vì dùng sớm.
+        Thêm các nhân vật bạn có thể dùng cho mùa này. Tick "Có sẵn từ đầu" cho
+        đúng các nhân vật Opening/Trial Cast bạn có ngay khi vào mùa mới —
+        phần còn lại của đội hình (đổi bằng điểm/Companion Event) chỉ dần có
+        theo tiến độ, nên Act 1 sẽ chỉ gợi ý trong số này. Tick "Để dành cho
+        Boss" cho các carry đầu tư cao — công cụ sẽ cố giữ Vigor của họ cho
+        Act 3, 6, 8, 10 (4 Act Boss thật của Theater) thay vì dùng sớm.
       </p>
 
       <form class="roster-form" id="roster-form">
@@ -69,6 +72,10 @@
                list="character-datalist" autocomplete="off" required />
         <datalist id="character-datalist"></datalist>
         <input type="text" id="roster-input-element" class="roster-form__input roster-form__input--narrow" placeholder="Hệ (vd. Cryo)" required />
+        <label class="roster-form__checkbox">
+          <input type="checkbox" id="roster-input-starting" />
+          Có sẵn từ đầu
+        </label>
         <label class="roster-form__checkbox">
           <input type="checkbox" id="roster-input-reserve" />
           Để dành cho Boss

@@ -151,7 +151,7 @@ Khai báo dependency (`fastapi`, `uvicorn`, `requests`), hướng dẫn cài đ�
 
 ---
 
-## Task 12 — Trạng thái lỗi/rỗng trên UI
+## Task 12 — Trạng thái lỗi/rỗng trên UI [DONE — xem PROJECT_MEMORY.md]
 
 **Files:** `static/app.js`, `static/style.css`
 

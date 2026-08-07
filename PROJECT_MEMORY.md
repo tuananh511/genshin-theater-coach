@@ -148,11 +148,33 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       Task 11 ("không bước nào bị thiếu hoặc sai lệnh"). Thêm `.pytest_cache/` vào `.gitignore`
       (thiếu sót cũ, phát hiện khi chạy `uv run pytest` tạo thư mục rác chưa được ignore).
 
-- [ ] Task 12 — error UI polish (mock API trả lỗi 409/422 → hiển thị thông báo thân thiện, nút
-      "Cập nhật mùa mới" vẫn bấm lại được). Task 9 vẫn còn nợ 1 bước test thủ công:
-      mở `localhost:8000` thật bằng browser (Windows, có mạng) để xác nhận accordion/badge/wiki
-      markup hiển thị đúng bằng mắt — `test-app.html` mới chỉ verify DOM structure, chưa verify
-      CSS áp đúng trong browser thật.
+- [x] **Task 12** — error/empty UI: hoá ra `loadTheater()`/`setStatus()` (Task 9) **đã** xử lý
+      đúng cả 3 case (loading/error/empty, `status--*` CSS đã có sẵn trong `style.css`) — phần
+      còn thiếu thật sự của Task 12 chỉ là **chưa có test nào chứng minh việc đó**, nên không tự
+      tick "done" mà viết test trước. `static/test-error-state.html` (theo đúng convention
+      `test-app.html`/`test-team-plan.html`: mock cố định, tự assert, in PASS/FAIL) — mock
+      `window.fetch` (đặt **trước** khi `app.js` load, vì DOMContentLoaded auto-wire của app.js
+      tự gọi `loadTheater(false)` ngay khi thấy `#btn-refresh`, dùng chính lần gọi tự động đó làm
+      Scenario 1) qua 4 kịch bản: (1) HTTP 422 kèm `detail` thật từ backend (`TheaterDataError`,
+      xem "422 not 409" ở Decisions) → đúng `status--error` + hiển thị nguyên message backend, nút
+      không bị khoá; (2) bấm lại nút sau lỗi (gọi thẳng `loadTheater(true)`, đúng hàm click handler
+      gọi) → load thành công, trạng thái lỗi biến mất, acts render lại; (3) API trả 200 nhưng
+      `acts: []` → đúng `status--empty`, không phải `status--error`; (4) `fetch()` tự reject (mất
+      mạng hoàn toàn, không phải chỉ non-2xx) → vẫn `status--error` thân thiện, không phải màn
+      trắng/lỗi console thô, nút vẫn bấm lại được.
+      **Chạy thật bằng Playwright + Chromium** (không đoán DOM/JS chạy đúng): `python3 -m
+      http.server` serve `static/`, Playwright mở `test-error-state.html`, đợi `window.__testsDone`
+      → **11/11 assertion PASS**. Bug nhỏ bắt được khi viết test: lần đầu polling-wait sai
+      (`!statusEl.classList.contains("status--loading")` đúng ngay từ đầu vì `status` khởi tạo
+      `class=""` — không chứa `status--loading` nhưng cũng chưa hề chạy xong) → check quá sớm, cả
+      2 assertion đầu FAIL oan; sửa lại chờ đúng tín hiệu thật (`window.__fetchCalls.length >= 1`
+      rồi `await` chính promise đó) mới ra 11/11 PASS. Regression: chạy lại
+      `test-app.html`/`test-team-plan.html` qua Playwright sau khi sửa `app.js` — vẫn "TẤT CẢ
+      PASS", không đổi hành vi cũ.
+      Task 9 vẫn còn nợ 1 bước test thủ công không tự động hoá được trong sandbox này: mở
+      `localhost:8000` thật bằng browser (Windows, có mạng) để xác nhận accordion/badge/wiki
+      markup hiển thị đúng bằng mắt — `test-app.html`/`test-error-state.html` mới verify DOM +
+      logic, chưa verify CSS áp đúng trong browser thật.
 
 - [x] **Task 9.6** — Fix 3 bug thật do user báo qua test thủ công (browser thật, có mạng):
     - **Icon quái không hiện lần đầu, hiện sau khi reload thủ công**: root cause xác nhận được —
@@ -225,7 +247,64 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       tự assert, in PASS/FAIL). Đã verify riêng `computeTeamPlan`/`collectActAdvantages` bằng Node
       chạy trực tiếp (ngoài repo, không commit) trước khi viết test HTML, khớp kết quả mong đợi.
 
-## Known Bugs
+- [x] **Task 9.9** — Fix bug thật do user báo lại (icon quái vẫn vỡ từ Task 9.5 tới giờ, có ảnh
+      chụp browser làm bằng chứng): mở thẳng link icon → HTTP 200 nhưng **sai kích thước thật**
+      (vd 300×171 thay vì đúng 200×200 theo `pithumbsize=200`) → icon coi như vỡ trên UI. F5 không
+      sửa được; chỉ mở lại đúng URL đó sau một lúc mới ra đúng ảnh. Root cause suy luận được từ
+      đúng triệu chứng này (**không verify được qua network thật** — `genshin-impact.fandom.com`/
+      `static.wikia.nocookie.net` không nằm trong allowlist mạng của sandbox, xem chi tiết trong
+      docstring `app/enemy_icons.py`): giả thuyết gốc của Task 9.6/9.8 ("1 request warm-up là đủ
+      để Fandom generate xong") sai — generate là bất đồng bộ phía Fandom, 1 request có thể nhận
+      về response 200 nhưng chưa phải bản đã generate xong, và code cũ coi response đó là "đã warm"
+      rồi không bao giờ đụng lại URL đó nữa → vỡ vĩnh viễn.
+      Fix: `app/enemy_icons.py::_warm_up_thumbnail()` — từ 1 GET duy nhất thành 1 GET kích generate
+      + 2 GET nữa cách nhau 1.5s (`_WARMUP_EXTRA_ATTEMPTS`, `_WARMUP_RETRY_DELAY_SECONDS`) trước
+      khi coi là "đã warm". Cache value đổi field `warmed: bool` (Task 9.8) → `warm_version: int`
+      (`WARM_VERSION = 2`) để tự nâng cấp: mọi entry cũ (kể cả loại đã `warmed: true` bởi logic cũ
+      — đúng loại đang nằm trong `cache/theater/enemy_icons.json` thật của user, 60 entry) tự được
+      warm lại bằng logic mới ở lần cache-hit kế tiếp, không cần xoá tay file cache.
+      **Chưa verify được bằng network thật** (lý do nêu trên) — đây là fix hợp lý nhất suy ra được
+      từ triệu chứng, không phải xác nhận bằng request thật tới Fandom. User cần tự mở lại app
+      thật (có mạng) sau khi deploy, quan sát icon các quái mới/đã cache có còn vỡ không; nếu vẫn
+      còn, cần tăng `_WARMUP_EXTRA_ATTEMPTS`/`_WARMUP_RETRY_DELAY_SECONDS` hoặc tìm hướng khác (vd
+      kiểm tra kích thước ảnh trả về thật bằng Pillow — hiện chưa làm vì muốn giữ project không
+      thêm dependency mới, xem "Decisions").
+      Test: `tests/test_enemy_icons.py` viết lại theo `warm_version` — thêm
+      `test_task_98_warmed_entry_still_gets_rewarmed_task_99` (regression đúng bug report thật:
+      entry `warmed: true` kiểu cũ vẫn phải được warm lại), sửa các test còn lại theo số lần GET
+      mới (1 kích + N retry) và mock `time.sleep` (không chờ thật khi chạy test).
+      **Full suite: 55/55 pass offline** (`uv run pytest`/`pytest tests/` — 18 vi_localize + 7
+      enemy_icons + 4 theater_cache + 7 theater_collector + 4 theater_pipeline + 4 theater_planner
+      + 5 api + 6 test_api còn lại tính theo file thật, xem output `pytest -q`).
+
+- [x] **Task 9.10** — Fix 2 bug logic thật do user báo (team planner Task 9.7):
+      1) *"1 act chỉ cần 1 team chứ sao lại 1 team đánh 2 lần trong 1 act rồi tụt vigor thành 0
+      luôn?"* — đúng bug thật: `computeTeamPlan` cũ coi mỗi entry trong `act.battles[]` là 1 Battle
+      Event tuần tự riêng (`for (let i = 0; i < battleCount; i++)`), nhưng `battle_name` thật ra là
+      **lựa chọn độ khó thay thế** cho CÙNG 1 trận (vd "Normal" / "Elite Assault") — chọn 1 trong 2,
+      không đánh cả hai. Verify qua web search (traveler.gg guide 4.7/4.8): *"Usually, there's
+      either Battle: Normal or Battle: Elite... choose the Battle that would be easiest"* — rõ ràng
+      là lựa chọn (OR), không phải tuần tự (AND). Fix: `computeTeamPlan` giờ chọn **đúng 1 team +
+      trừ Vigor đúng 1 lần / Act**, bất kể Act có bao nhiêu `battles[]`; danh sách tên lựa chọn độ
+      khó (`battleOptions`) vẫn hiển thị nhưng chỉ mang tính thông tin, không tốn thêm Vigor. Field
+      `battleTeams: string[][]` (1 mảng/battle) đổi thành `team: string[]` (1 mảng/Act); UI bỏ nhãn
+      "Trận 1/Trận 2" gây hiểu lầm, chỉ còn 1 dòng "Đội hình:".
+      2) *"mới vào thì chỉ có char 'dùng thử' còn char khác phải dùng điểm đổi mới có, sao lại ghép
+      char chưa có?"* — đúng bug thật: `computeTeamPlan` cũ cho Act 1 chọn tự do từ toàn bộ roster,
+      trong khi thực tế đầu mùa chỉ có Opening/Trial Cast, phần còn lại (Alternate Cast) chỉ có dần
+      qua Companion Event — **ngẫu nhiên ai được thêm khi nào**, không thể mô phỏng chính xác timeline
+      mà không đoán dữ liệu game (xem CLAUDE.md "không đoán dữ liệu game"). Fix có giới hạn, không
+      đoán số: thêm field roster mới `starting: boolean` ("Có sẵn từ đầu") do **user tự khai báo**
+      (checkbox mới trong `roster-form`) — nếu có ít nhất 1 nhân vật được đánh dấu, **chỉ Act 1**
+      (act đầu tiên có battle để lên kế hoạch) bị giới hạn chọn trong số đó; từ Act 2 trở đi vẫn
+      dùng toàn bộ roster như cũ (xấp xỉ — không biết chính xác ai đã join, nhưng hợp lý hơn "có
+      sẵn hết ngay Act 1"). Nếu user chưa tick ai, giữ hành vi cũ (không khoá cứng) + hiện gợi ý
+      "Mẹo: tick 'có sẵn từ đầu'..." trên Act 1 (field `startingCastHint`).
+      Test: viết lại `static/test-team-plan.html` theo shape `team` mới + 3 fixture mới (2 lựa chọn
+      độ khó chỉ tốn 1 Vigor; Act 1 bị giới hạn đúng khi có cờ `starting`; Act 1 KHÔNG bị giới hạn
+      khi chưa ai tick). **Chạy thật bằng Playwright + Chromium** (`test-team-plan.html`,
+      `test-app.html`, `test-error-state.html` cùng lúc) → cả 3 file "TẤT CẢ PASS". `pytest tests/`
+      backend không đổi gì (bug thuần frontend) → vẫn 55/55 pass.
 
 - Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (32 test) đều pass offline.
   Lưu ý dài hạn: `theater_collector.py` parse wikitext seasonal — mùa sau wiki có thể đổi cấu
@@ -311,3 +390,11 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
   request hợp lệ nhưng dữ liệu mùa hiện tại chưa tạo ra được (vd wiki chưa có `Battles` cho tháng
   mới). 422 tách biệt với lỗi server generic (500) và bad request (400), mang `detail` text gốc
   cho frontend hiển thị. Cùng tinh thần "không fallback dữ liệu cũ" đã chốt.
+- **LICENSE = MIT (chọn hộ, chưa hỏi trước)** — repo chưa từng có file `LICENSE`, user chỉ yêu cầu
+  README có mục "License" + badge License. MIT là lựa chọn mặc định hợp lý cho project cá nhân/
+  tự do dùng lại — **cần user tự xác nhận lại**, đổi license khác chỉ cần thay nội dung
+  `LICENSE` + đổi chữ trong README, không ảnh hưởng code.
+- **CI = GitHub Actions chạy `uv run pytest` (`.github/workflows/tests.yml`)** — thêm mới để badge
+  "Build" trong README có ý nghĩa thật (trước đó repo không có CI nào, badge Build sẽ luôn out-of-
+  date hoặc gắn xanh giả) — đúng convention "zero-cost infra qua GitHub Actions" user hay dùng.
+  Job đơn giản: `uv sync` + `uv run pytest`, đúng bộ test offline hiện có, không cần secret/API key.

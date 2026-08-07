@@ -47,10 +47,42 @@ sửa lại *khi nào* lần warm đó xảy ra. Entry cache cũ (giá trị th�
 `str | None`, chưa có field `warmed`) được tự nhận diện là "chưa warm" khi
 đọc file — không cần xoá tay `enemy_icons.json` cũ, tự nâng cấp dần khi mỗi
 enemy được yêu cầu lại.
+
+Task 9.9 — bug report (từ 9.5 tới giờ vẫn còn, tái hiện bằng tay bởi user,
+có ảnh chụp): mở link icon trực tiếp trên trình duyệt lần đầu → ảnh tải
+thành công (HTTP 200) nhưng **sai kích thước/tỉ lệ thật** (vd 300×171 thay
+vì đúng 200×200 mà `pithumbsize=200` yêu cầu) → icon trong UI coi như vỡ.
+F5 (soft reload) KHÔNG sửa được — vẫn ra đúng bản 300×171 cũ. Chỉ khi mở lại
+*đúng URL đó* sau một lúc (gõ lại vào address bar, Enter) mới ra đúng bản
+200×200. Điều này khác hẳn giả thuyết ban đầu của Task 9.6/9.8 ("chỉ cần 1
+request kích generate là xong, request sau chắc chắn đúng") — thực tế
+generate là **bất đồng bộ phía Fandom**: 1 request warm-up duy nhất có thể
+nhận về ngay response 200 nhưng là bản **chưa generate xong** (fallback/ảnh
+gốc chưa resize), và Task 9.6/9.8 đều coi response 200 đó là "đã warm xong"
+rồi không bao giờ đụng tới URL đó nữa — icon vỡ vĩnh viễn dù cache đã đúng
+tinh thần "chỉ hit mạng 1 lần/enemy".
+Không thể verify giả thuyết này qua network thật trong sandbox này
+(`genshin-impact.fandom.com` / `static.wikia.nocookie.net` không nằm trong
+allowlist mạng) — đây là suy luận từ đúng triệu chứng user mô tả + báo cáo
+gốc của Task 9.6, KHÔNG phải xác nhận bằng request thật. User cần tự verify
+lại bằng browser thật sau khi deploy.
+Fix: `_warm_up_thumbnail()` đổi từ **1 GET duy nhất, quăng luôn** thành
+**GET đầu (kích generate) + tối đa `_WARMUP_EXTRA_ATTEMPTS` GET nữa, mỗi lần
+cách nhau `_WARMUP_RETRY_DELAY_SECONDS`** trước khi coi là "đã warm" — cho
+Fandom đủ thời gian generate xong thật sự trước khi bất kỳ browser nào từng
+chạm tới URL này. Vẫn best-effort (mọi lỗi mạng bị nuốt, không bao giờ raise
+ra ngoài) và vẫn chỉ tốn thời gian chờ này **đúng 1 lần trong đời cache** cho
+mỗi enemy (chạy lúc server-side, không chặn response tới browser).
+Cache value thêm field `"warm_version": int` (so với `warmed: bool` cũ của
+Task 9.8) để tự nâng cấp: entry cũ được warm bởi logic 1-GET (Task
+9.6/9.8, `warm_version` vắng mặt hoặc = 1) — đúng là loại entry user đang
+gặp lỗi — sẽ tự động được warm lại bằng logic mới (`warm_version = 2`) ở
+lần cache-hit kế tiếp, không cần xoá tay `enemy_icons.json` cũ.
 """
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import requests
@@ -59,19 +91,29 @@ API_BASE = "https://genshin-impact.fandom.com/api.php"
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 ICON_CACHE_FILE = Path(__file__).resolve().parent.parent / "cache" / "theater" / "enemy_icons.json"
 
+# Task 9.9: current warm-up logic version. Bump this (and the warm-up logic
+# below) again in the future if another "warm-up wasn't actually enough"
+# bug shows up — every cache entry with an older/missing warm_version gets
+# transparently re-warmed on its next cache-hit, no manual cache wipe needed.
+WARM_VERSION = 2
+_WARMUP_EXTRA_ATTEMPTS = 2
+_WARMUP_RETRY_DELAY_SECONDS = 1.5
+
 
 def _ensure_dir() -> None:
     ICON_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
 def _normalize_entry(raw: dict | str | None) -> dict:
-    """Task 9.8: accept both the current ``{"url", "warmed"}`` shape and the
-    pre-Task-9.8 raw ``str | None`` shape (still sitting in anyone's existing
-    enemy_icons.json on disk) — old entries come back ``warmed=False`` so the
-    next cache-hit finally warms them instead of silently staying broken."""
+    """Task 9.8/9.9: accept the pre-9.8 raw ``str | None`` shape, the 9.8
+    ``{"url", "warmed"}`` shape, and the current ``{"url", "warm_version"}``
+    shape — anything below the current ``WARM_VERSION`` (missing entirely,
+    or the old boolean ``warmed`` field) comes back as ``warm_version=0`` so
+    the next cache-hit (re-)warms it with the current logic instead of
+    trusting a possibly-incomplete older warm-up."""
     if isinstance(raw, dict):
-        return {"url": raw.get("url"), "warmed": bool(raw.get("warmed"))}
-    return {"url": raw, "warmed": False}
+        return {"url": raw.get("url"), "warm_version": int(raw.get("warm_version") or 0)}
+    return {"url": raw, "warm_version": 0}
 
 
 def _load_cache() -> dict[str, dict]:
@@ -118,40 +160,50 @@ def _fetch_icon_url(enemy_name: str) -> str | None:
 
 
 def _warm_up_thumbnail(url: str) -> None:
-    """One throwaway GET so Fandom's thumb resizer finishes generating this
-    exact size *before* a browser ever requests it. Best-effort: any failure
-    (timeout, non-200, network down) is swallowed — worst case we're back to
-    the original race for this one icon, never a crash."""
-    try:
-        requests.get(url, headers=HEADERS, timeout=10)
-    except Exception:
-        pass
+    """Task 9.9: an initial GET to kick off Fandom's thumb resizer, then up
+    to `_WARMUP_EXTRA_ATTEMPTS` more GETs of the *same* URL spaced
+    `_WARMUP_RETRY_DELAY_SECONDS` apart, so generation has real wall-clock
+    time to finish server-side before a browser ever requests this URL —
+    Task 9.6/9.8's single GET could itself get back a 200 that isn't the
+    finished thumbnail yet (see Task 9.9 module docstring). Best-effort:
+    every attempt swallows its own exception (timeout, non-200, network
+    down) — worst case we're back to the pre-9.6 race for this one icon,
+    never a crash."""
+    total_attempts = 1 + _WARMUP_EXTRA_ATTEMPTS
+    for attempt in range(total_attempts):
+        try:
+            requests.get(url, headers=HEADERS, timeout=10)
+        except Exception:
+            pass
+        if attempt < total_attempts - 1:
+            time.sleep(_WARMUP_RETRY_DELAY_SECONDS)
 
 
 def get_enemy_icon_url(enemy_name: str) -> str | None:
     """Cached lookup: the `pageimages` network call only happens the first
     time this enemy_name is ever seen (not per-season, not per-request).
 
-    Task 9.8: the warm-up GET is independent of that — it must run exactly
-    once per enemy over the cache's lifetime, but it can legitimately still
-    be pending on a cache *hit* (an entry saved before Task 9.6, or one whose
-    warm-up failed last time), so it is checked on every call regardless of
-    hit/miss."""
+    Task 9.8/9.9: the warm-up is independent of that — it must run (with the
+    current `WARM_VERSION` logic) exactly once per enemy over the cache's
+    lifetime, but it can legitimately still be outstanding on a cache *hit*
+    (an entry saved before Task 9.6 existed, or warmed by an older/weaker
+    version of the warm-up logic), so it is checked on every call regardless
+    of hit/miss."""
     cache = _load_cache()
     if enemy_name in cache:
         entry = cache[enemy_name]
-        if entry["url"] and not entry["warmed"]:
+        if entry["url"] and entry["warm_version"] < WARM_VERSION:
             _warm_up_thumbnail(entry["url"])
-            entry["warmed"] = True
+            entry["warm_version"] = WARM_VERSION
             cache[enemy_name] = entry
             _save_cache(cache)
         return entry["url"]
 
     url = _fetch_icon_url(enemy_name)
-    warmed = False
+    warm_version = 0
     if url:
         _warm_up_thumbnail(url)
-        warmed = True
-    cache[enemy_name] = {"url": url, "warmed": warmed}
+        warm_version = WARM_VERSION
+    cache[enemy_name] = {"url": url, "warm_version": warm_version}
     _save_cache(cache)
     return url

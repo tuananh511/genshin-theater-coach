@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <title>Task 9.7 — test computeTeamPlan (Vigor + boss reservation)</title>
+  <title>Task 9.7/9.10 — test computeTeamPlan (Vigor + boss reservation + Task 9.10 fixes)</title>
   <style>
     body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
     .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
@@ -11,7 +11,7 @@
   </style>
 </head>
 <body>
-  <h1>Task 9.7 — Test computeTeamPlan (fixture cố định, không gọi API thật)</h1>
+  <h1>Task 9.7/9.10 — Test computeTeamPlan (fixture cố định, không gọi API thật)</h1>
   <div id="results"></div>
 
   <!-- app.js as a classic script exposes computeTeamPlan/collectActAdvantages
@@ -27,11 +27,11 @@
       resultsEl.appendChild(div);
     }
 
-    function act(name, advantage, battles = 1) {
+    function act(name, advantage, battleNames = ["B0"]) {
       return {
         act_name: name,
-        battles: Array.from({ length: battles }, (_, i) => ({
-          battle_name: "B" + i,
+        battles: battleNames.map((battle_name) => ({
+          battle_name,
           variants: [{ variant_index: 1, advantage }],
         })),
       };
@@ -50,14 +50,13 @@
 
       report(
         "Act thường (Act 1/Act 2) không đụng tới nhân vật reserve khi còn nhân vật thường khác",
-        !plan.acts[0].battleTeams[0].includes("Carry (Cryo)") &&
-          !plan.acts[1].battleTeams[0].includes("Carry (Cryo)"),
-        JSON.stringify([plan.acts[0].battleTeams, plan.acts[1].battleTeams])
+        !plan.acts[0].team.includes("Carry (Cryo)") && !plan.acts[1].team.includes("Carry (Cryo)"),
+        JSON.stringify([plan.acts[0].team, plan.acts[1].team])
       );
 
       report(
         "Act Boss (Act 3) được đánh dấu isBoss và ưu tiên dùng nhân vật reserve đúng hệ lợi thế",
-        plan.acts[2].isBoss === true && plan.acts[2].battleTeams[0].includes("Carry (Cryo)"),
+        plan.acts[2].isBoss === true && plan.acts[2].team.includes("Carry (Cryo)"),
         JSON.stringify(plan.acts[2])
       );
 
@@ -79,12 +78,12 @@
       const act4 = plan.acts.find((a) => a.actName === "Act 4");
       report(
         "Khi hết nhân vật thường (Trial hết Vigor), act thường tiếp theo phải dùng tạm carry + có cảnh báo",
-        act4.battleTeams[0].includes("Carry") && !!act4.warning,
+        act4.team.includes("Carry") && !!act4.warning,
         JSON.stringify(act4)
       );
 
       const act3 = plan.acts.find((a) => a.actName === "Act 3");
-      report("Act Boss sau đó vẫn dùng được Carry (còn đúng 1 Vigor)", act3.battleTeams[0].includes("Carry"),
+      report("Act Boss sau đó vẫn dùng được Carry (còn đúng 1 Vigor)", act3.team.includes("Carry"),
         JSON.stringify(act3));
     }
 
@@ -113,6 +112,73 @@
       );
     }
 
+    // ---- Fixture 4 (Task 9.10 bug #1 fix): an Act with 2 battles[] entries
+    // ("Normal" / "Elite Assault") must cost exactly 1 Vigor and produce
+    // exactly ONE team — NOT one team per battles[] entry (the old bug:
+    // same team picked twice, Vigor 2 -> 0 within a single Act). ----
+    {
+      const acts = [act("Act 1", "Pyro", ["Normal", "Elite Assault"])];
+      const roster = [{ name: "Solo", element: "Pyro", reserve: false }];
+      const plan = computeTeamPlan(acts, roster);
+
+      report(
+        "Act có 2 lựa chọn độ khó (Normal/Elite Assault) chỉ tạo ĐÚNG 1 đội hình, không phải 1 đội/lựa chọn",
+        Array.isArray(plan.acts[0].team) && !Array.isArray(plan.acts[0].team[0]),
+        JSON.stringify(plan.acts[0].team)
+      );
+      report(
+        "...và battleOptions liệt kê cả 2 tên lựa chọn (chỉ để hiển thị, không tốn thêm Vigor)",
+        JSON.stringify(plan.acts[0].battleOptions) === JSON.stringify(["Normal", "Elite Assault"])
+      );
+      const vigorLeft = plan.vigorLeft.find((v) => v.name === "Solo").left;
+      report(
+        "Vigor chỉ giảm 1 lần (2 -> 1), KHÔNG giảm 2 lần xuống 0 chỉ vì Act có 2 lựa chọn độ khó",
+        vigorLeft === 1,
+        `left=${vigorLeft}`
+      );
+    }
+
+    // ---- Fixture 5 (Task 9.10 bug #2 fix): when at least one roster member
+    // is flagged `starting: true`, Act 1's team must be restricted to
+    // flagged members only, even if a non-flagged member would otherwise be
+    // a better element match. Act 2 is NOT restricted (full roster again). ----
+    {
+      const acts = [act("Act 1", "Cryo"), act("Act 2", "Cryo")];
+      const roster = [
+        { name: "Opening (Pyro)", element: "Pyro", reserve: false, starting: true },
+        { name: "Alt Cast (Cryo)", element: "Cryo", reserve: false, starting: false },
+      ];
+      const plan = computeTeamPlan(acts, roster);
+
+      report(
+        "Act 1 chỉ chọn từ nhân vật 'starting: true', dù nhân vật khác hợp hệ lợi thế hơn",
+        plan.acts[0].team.includes("Opening (Pyro)") && !plan.acts[0].team.includes("Alt Cast (Cryo)"),
+        JSON.stringify(plan.acts[0].team)
+      );
+      report("Act 1 có cờ startingCastOnly = true để UI hiển thị ghi chú", plan.acts[0].startingCastOnly === true);
+
+      report(
+        "Act 2 KHÔNG bị giới hạn nữa — có thể dùng cả nhân vật không đánh dấu 'starting'",
+        plan.acts[1].team.includes("Alt Cast (Cryo)"),
+        JSON.stringify(plan.acts[1].team)
+      );
+      report("Act 2 có cờ startingCastOnly = false", plan.acts[1].startingCastOnly === false);
+    }
+
+    // ---- Fixture 6: nobody flagged `starting` at all -> Act 1 falls back
+    // to the full roster (old behaviour) but flags startingCastHint so the
+    // UI can suggest tagging Opening Cast members. ----
+    {
+      const acts = [act("Act 1", "Cryo")];
+      const roster = [{ name: "Only One", element: "Cryo", reserve: false }];
+      const plan = computeTeamPlan(acts, roster);
+      report(
+        "Không ai đánh dấu 'starting' -> Act 1 vẫn dùng được cả roster (không khoá cứng)",
+        plan.acts[0].team.includes("Only One")
+      );
+      report("...nhưng có cờ startingCastHint = true để UI gợi ý tick", plan.acts[0].startingCastHint === true);
+    }
+
     // ---- renderTeamPlan smoke test: empty roster shows the empty-state
     // message instead of throwing. ----
     {
@@ -121,6 +187,24 @@
       report(
         "renderTeamPlan với roster rỗng hiển thị thông báo hướng dẫn, không lỗi",
         container.querySelector(".team-plan__empty") !== null
+      );
+    }
+
+    // ---- renderTeamPlan smoke test: a real plan (Fixture 5's Act 1) renders
+    // the starting-cast note and a single team line without throwing. ----
+    {
+      const acts = [act("Act 1", "Cryo")];
+      const roster = [{ name: "Opening (Pyro)", element: "Pyro", reserve: false, starting: true }];
+      const plan = computeTeamPlan(acts, roster);
+      const container = document.createElement("div");
+      renderTeamPlan(container, plan, roster);
+      report(
+        "renderTeamPlan hiển thị ghi chú 'chỉ dùng nhân vật có sẵn từ đầu' cho Act 1 khi startingCastOnly",
+        container.querySelector(".plan-act__starting-note") !== null
+      );
+      report(
+        "renderTeamPlan hiển thị đúng 1 dòng đội hình cho Act (không phải 'Trận 1/Trận 2')",
+        container.querySelectorAll(".plan-act__team").length === 1
       );
     }
 

@@ -691,6 +691,19 @@ button {
   font-style: italic;
 }
 
+.plan-act__battle-options {
+  font-size: 12px;
+  color: #6e6e73;
+  margin: 0 0 4px;
+}
+
+.plan-act__starting-note {
+  font-size: 12px;
+  color: #8a6d00;
+  margin: 0 0 4px;
+  font-style: italic;
+}
+
 .plan-act__team {
   font-size: 13px;
   margin: 2px 0;

@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Task 12 — test trạng thái lỗi/rỗng (loadTheater + status region)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+    /* Real page IDs (status/acts/period-title/btn-refresh) — loadTheater()
+       in app.js hardcodes these via document.getElementById, so the test
+       DOM must use the exact same IDs as static/index.html. Hidden: this
+       page is a test harness, not the real UI. */
+    #real-page { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Task 12 — Test trạng thái lỗi/rỗng (mock fetch, không gọi API thật)</h1>
+  <div id="results"></div>
+
+  <div id="real-page">
+    <span id="period-title"></span>
+    <button type="button" id="btn-refresh"><span class="btn__label">Cập nhật mùa mới</span></button>
+    <section id="status" role="status" aria-live="polite"></section>
+    <section id="acts"></section>
+  </div>
+
+  <!-- IMPORTANT: mock window.fetch BEFORE app.js loads, since app.js's
+       auto-wire block (bottom of the file) calls loadTheater(false) itself
+       on DOMContentLoaded the moment #btn-refresh exists in the DOM — that
+       first automatic call is deliberately used below as Scenario 1. -->
+  <script>
+    window.__fetchCalls = [];
+    window.__nextFetchImpl = null; // set right before each scenario
+
+    window.fetch = function mockFetch(url) {
+      const impl = window.__nextFetchImpl;
+      const p = impl ? impl(url) : Promise.reject(new Error("no mock configured for this fetch call"));
+      window.__fetchCalls.push(p);
+      return p;
+    };
+
+    function fakeResponse(status, body) {
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+      };
+    }
+
+    // Scenario 1 (auto-fires via DOMContentLoaded, see comment above):
+    // TheaterDataError from the backend -> HTTP 422 with a `detail` message
+    // (see Decisions in PROJECT_MEMORY.md — 422, not the literal 409 in the
+    // Task 12 spec text).
+    window.__nextFetchImpl = () =>
+      Promise.resolve(fakeResponse(422, { detail: "Mùa Theater hiện tại chưa có dữ liệu Battles trên wiki." }));
+  </script>
+
+  <!-- app.js as a classic script exposes loadTheater/setStatus etc. at
+       top-level scope, same convention as test-app.html. -->
+  <script src="app.js"></script>
+
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    function waitUntil(predicate, timeoutMs = 2000, stepMs = 20) {
+      return new Promise((resolve, reject) => {
+        const start = Date.now();
+        (function poll() {
+          if (predicate()) return resolve();
+          if (Date.now() - start > timeoutMs) return reject(new Error("timeout waiting for condition"));
+          setTimeout(poll, stepMs);
+        })();
+      });
+    }
+
+    async function runTests() {
+      const statusEl = document.getElementById("status");
+      const actsEl = document.getElementById("acts");
+      const refreshBtn = document.getElementById("btn-refresh");
+
+      // ---- Scenario 1: TheaterDataError (422) on the automatic first load ----
+      // Triggered by app.js's own DOMContentLoaded auto-wire (see mock setup
+      // above) — nothing to call manually here, just wait for it to settle.
+      // (Can't just poll "status not in .status--loading" — the region has
+      // no class at all before the very first render, which would satisfy
+      // that predicate instantly and check everything too early. Wait for
+      // the mocked fetch() to actually have been called+settled instead.)
+      try {
+        await waitUntil(() => window.__fetchCalls.length >= 1);
+        await window.__fetchCalls[0].catch(() => {});
+        await waitUntil(() => statusEl.className !== "");
+        const isErrorState = statusEl.classList.contains("status--error");
+        report("Scenario 1 (HTTP 422): status region chuyển sang trạng thái lỗi", isErrorState,
+          `class="${statusEl.className}"`);
+
+        const showsFriendlyMessage = statusEl.textContent.includes("Mùa Theater hiện tại chưa có dữ liệu Battles");
+        report("Scenario 1: hiển thị đúng nội dung message thân thiện từ backend (không phải lỗi console thô)",
+          showsFriendlyMessage, statusEl.textContent);
+
+        report("Scenario 1: acts region không vỡ layout (không có nội dung rác)",
+          actsEl.innerHTML === "" || actsEl.querySelectorAll(".act").length === 0);
+
+        report("Scenario 1: nút \"Cập nhật mùa mới\" vẫn bấm lại được (không bị disabled)",
+          refreshBtn.disabled === false, `disabled=${refreshBtn.disabled}`);
+      } catch (e) {
+        report("Scenario 1: chạy xong trong thời gian chờ", false, e.message);
+      }
+
+      // ---- Scenario 2: retry succeeds (simulates clicking the still-enabled
+      // refresh button after the error above) ----
+      window.__nextFetchImpl = () =>
+        Promise.resolve(fakeResponse(200, {
+          period_title: "Imaginarium Theater/Seasons/TEST",
+          acts: [{
+            act_name: "Act I",
+            description: null,
+            battles: [{
+              battle_name: "Đối luyện I",
+              stage_effects: [],
+              variants: [{
+                variant_index: 1, target: null, level_raw: "Lv. 70", advantage: "Hydro",
+                waves: [[{ enemy_name: "Slime Lôi", count: 1, aura: null, is_bounty_target: false,
+                  use: [], avoid: [], note: "", unknown: false }]],
+              }],
+            }],
+          }],
+        }));
+
+      try {
+        await loadTheater(true); // same call the button's click handler makes
+        const errorCleared = !statusEl.classList.contains("status--error");
+        report("Scenario 2: bấm lại nút sau lỗi -> load thành công, trạng thái lỗi biến mất",
+          errorCleared, `class="${statusEl.className}"`);
+        report("Scenario 2: acts region render lại dữ liệu thật",
+          actsEl.querySelectorAll(".act").length === 1);
+        report("Scenario 2: nút vẫn không bị khoá sau khi load xong",
+          refreshBtn.disabled === false);
+      } catch (e) {
+        report("Scenario 2: loadTheater(true) chạy không lỗi", false, e.message);
+      }
+
+      // ---- Scenario 3: empty acts (valid 200, but acts: []) ----
+      window.__nextFetchImpl = () =>
+        Promise.resolve(fakeResponse(200, { period_title: "Imaginarium Theater/Seasons/TEST", acts: [] }));
+
+      try {
+        await loadTheater(true);
+        const isEmptyState = statusEl.classList.contains("status--empty");
+        report("Scenario 3 (acts rỗng): status region chuyển sang trạng thái 'rỗng', không phải 'lỗi'",
+          isEmptyState, `class="${statusEl.className}"`);
+        report("Scenario 3: nút vẫn bấm lại được", refreshBtn.disabled === false);
+      } catch (e) {
+        report("Scenario 3: loadTheater(true) chạy không lỗi", false, e.message);
+      }
+
+      // ---- Scenario 4: network-level failure (fetch itself rejects, not just non-2xx) ----
+      window.__nextFetchImpl = () => Promise.reject(new TypeError("Failed to fetch"));
+
+      try {
+        await loadTheater(true);
+        const isErrorState = statusEl.classList.contains("status--error");
+        report("Scenario 4 (mất mạng hoàn toàn): vẫn hiển thị trạng thái lỗi thân thiện, không phải màn trắng",
+          isErrorState, `class="${statusEl.className}"`);
+        report("Scenario 4: nút vẫn bấm lại được sau lỗi mạng", refreshBtn.disabled === false);
+      } catch (e) {
+        report("Scenario 4: loadTheater(true) chạy không lỗi (không để lỗi thoát ra ngoài)", false, e.message);
+      }
+
+      const allPass = resultsEl.querySelectorAll(".fail").length === 0;
+      const summary = document.createElement("h2");
+      summary.textContent = allPass ? "✅ TẤT CẢ PASS" : "❌ CÓ TEST FAIL";
+      summary.style.color = allPass ? "#0a7a2f" : "#b00020";
+      resultsEl.prepend(summary);
+      window.__testsDone = true;
+      window.__testsAllPass = allPass;
+    }
+
+    runTests();
+  </script>
+</body>
+</html>
