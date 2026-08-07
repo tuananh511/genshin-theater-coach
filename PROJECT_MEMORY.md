@@ -306,6 +306,88 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       `test-app.html`, `test-error-state.html` cùng lúc) → cả 3 file "TẤT CẢ PASS". `pytest tests/`
       backend không đổi gì (bug thuần frontend) → vẫn 55/55 pass.
 
+- [x] **Task 9.11** — user gửi lại ảnh chụp DevTools thật (2 ảnh, cùng 1 URL icon, cùng nguyên
+      `?cb=...`): ảnh 1 = mở tab mới từ `<img>` đang lỗi trong app → ảnh vỡ hẳn (không phải sai
+      kích thước như Task 9.9 tưởng — box 300×171 khớp chính xác kích thước mặc định CSS
+      "replaced element không có intrinsic size" của trình duyệt khi ảnh load thất bại thật, không
+      phải dữ liệu ảnh thật); ảnh 2 = gõ lại đúng URL đó vào address bar, Enter → ảnh thật hiện
+      đúng 150×200 (khớp `scale-to-width-down/150`). Bằng chứng RÕ RÀNG hơn Task 9.9 nhiều: cùng
+      hệt 1 URL, không đổi gì, chỉ khác đúng 1 biến — **thời gian thực trôi qua** giữa 2 lần thử →
+      xác nhận chắc chắn root cause là timing bất đồng bộ phía Fandom (không phải sai size, không
+      phải cần đổi query param).
+      Nhận ra hạn chế thật của fix Task 9.9: warm-up phía server (Python) chỉ retry tối đa ~4.5s
+      (3 lần × 1.5s) — không có gì đảm bảo đủ với timing thật của Fandom, và quan trọng hơn: **kể
+      cả warm-up có "chờ đủ", warm-up đó không giúp gì cho lần load ĐẦU TIÊN thật sự của trình
+      duyệt user** nếu lần đó rơi đúng vào khoảng thời gian generate chưa xong — server không thể
+      biết trước khi nào browser sẽ request.
+      Fix (đổi trọng tâm sang client-side, nơi có thể tận dụng đúng "thời gian thực trôi qua" mà
+      user tự xác nhận là hoạt động): `buildEnemyIconEl()` trong `static/app.js` — từ "retry đúng 1
+      lần, ngay lập tức, thêm `_retry=` param" (Task 9.6, gần như vô dụng vì không có delay) đổi
+      thành **retry tối đa 4 lần, giãn cách tăng dần 1.5s/3s/6s/10s (tổng ~20.5s), dùng lại NGUYÊN
+      VẸN url gốc mỗi lần** (không thêm query param như trước — nếu Fandom key cache generate theo
+      full URL, thêm query mới mỗi lần retry có thể khiến mỗi lần lại phải generate lại từ đầu,
+      phản tác dụng). Hết ngân sách retry thì icon tự gỡ khỏi DOM (giữ nguyên hành vi cũ, tránh để
+      icon vỡ lộ liễu). Server-side warm-up (Task 9.9) vẫn giữ nguyên, không đổi — vẫn có ích để
+      giảm khả năng cần retry, chỉ không còn là tuyến phòng thủ chính.
+      Test: thêm block test cho `buildEnemyIconEl` vào `static/test-app.html` — monkey-patch
+      `window.setTimeout` chạy callback ngay lập tức (tránh test phải chờ thật ~20s), verify: (1)
+      src ban đầu đúng iconUrl gốc; (2) sau 4 lần lỗi vẫn dùng lại ĐÚNG url gốc, không đổi query;
+      (3) lần lỗi thứ 5 (vượt ngân sách) → icon tự gỡ khỏi DOM. **Chạy thật bằng Playwright +
+      Chromium** — `test-app.html`/`test-team-plan.html`/`test-error-state.html` đều "TẤT CẢ PASS".
+      Vẫn KHÔNG verify được qua network Fandom thật (lý do như Task 9.9) — nhưng lần này cơ chế
+      fix bám sát đúng bằng chứng user cung cấp (retry cách nhau bằng thời gian thực, không đổi
+      URL) nên tự tin hơn Task 9.9 nhiều.
+
+- [x] **Task 9.11b** — user phản hồi thêm: gợi ý đội hình "chỉ nên là gợi ý", và nêu ví dụ thật:
+      Act 2 mùa này có 2 "phòng" (2 biến thể/variant trong cùng 1 battle) đòi hỏi hệ khác nhau
+      (phòng 1 hợp Lôi/Băng — né Hydro; phòng 2 lại ưu tiên Hydro) — điều mà `collectActAdvantages`
+      cũ (gộp advantage của MỌI variant/battle trong Act thành 1 danh sách chung) không thể hiện
+      được: user không biết đội hình gợi ý có thật sự đáp ứng được CẢ 2 phòng hay không.
+      Fix (phần rõ ràng, làm ngay — phần "gợi ý đổi xuyên Act" còn mơ hồ, đã hỏi lại user, xem
+      Current Progress phía trên): thêm `collectActRooms(act)` — nhóm advantage theo từng
+      variant/phòng riêng biệt (dedupe theo đúng text, KHÔNG gộp phòng khác nhau vào 1 danh sách
+      như hàm cũ). `computeTeamPlan` tính thêm `rooms: [{advantages, covered}]` mỗi Act — `covered`
+      = đội hình gợi ý (1 team/Act, giữ nguyên Task 9.10) có ai hợp hệ phòng đó không.
+      `renderTeamPlan` hiển thị danh sách phòng kèm ✓/⚠ theo từng Act (chỉ khi Act có ≥2 phòng khác
+      nhau), cộng 1 dòng disclaimer cố định "chỉ là GỢI Ý... tự điều chỉnh theo roster thật".
+      Test: thêm fixture vào `static/test-team-plan.html` (Act 2 phòng Electro/Cryo vs Hydro, roster
+      chỉ có Electro) verify `collectActRooms` tách đúng 2 nhóm, `covered` đúng true/false từng
+      phòng, và `renderTeamPlan` render đúng 2 dòng phòng + 1 dòng có class `--uncovered` + luôn có
+      dòng disclaimer. **Chạy thật bằng Playwright + Chromium** — cả 3 file test "TẤT CẢ PASS".
+
+- [x] **Task 9.12** — user chọn rõ hướng qua câu hỏi lựa chọn: "Tự tối ưu: tính toán phân bổ nhân
+      vật hợp lý xuyên suốt cả mùa" (không chỉ cảnh báo suông như Task 9.11b). Viết lại thuật toán
+      `computeTeamPlan` từ "giải từng Act độc lập, theo đúng thứ tự Act" sang **giải toàn mùa cùng
+      lúc**: gom TẤT CẢ yêu cầu hệ của mọi phòng ở mọi Act thành 1 danh sách "task", xếp ưu tiên
+      Act Boss trước (weight 2 so với weight 1 Act thường — đúng tinh thần `reserve` vốn có), rồi
+      trong cùng nhóm ưu tiên thì theo đúng thứ tự Act; xử lý task theo đúng thứ tự ưu tiên đó,
+      dùng chung 1 quỹ Vigor — để 1 nhân vật hiếm không bị "dùng hết" ở 1 Act thường chỉ vì nó đứng
+      trước trong danh sách, trong khi 1 Act Boss phía sau cần đúng hệ đó hơn.
+      Đây là **heuristic tham lam theo thứ tự ưu tiên, không phải lời giải tối ưu tuyệt đối** (giải
+      đúng nghĩa "tối ưu toàn cục" cần 1 solver thật — cố tình không thêm vào project theo đúng tinh
+      thần "không kéo thêm dependency" đã chốt ở Decisions) — nhưng đã giải quyết đúng trọng tâm
+      user phàn nàn: Act Boss không còn bị "hết người" chỉ vì Act thường xếp trước dùng trước.
+      Route ngân sách còn lại (fill đội hình lên đủ 4 người, chỉ mang tính hiển thị/thực tế, không
+      ảnh hưởng coverage) chia 2 giai đoạn: (A) đảm bảo MỌI Act có ít nhất 1 người trước (ưu tiên
+      Boss trước, hết Vigor thì thôi) rồi mới (B) mới lấp đầy các Act còn dư slot — tránh 1 nhân vật
+      hiếm bị tiêu nốt Vigor cuối vào slot phụ (không cần thiết) ở 1 Act không quan trọng, trong khi
+      1 Act khác đang trống hoàn toàn.
+      Phòng chưa được cover giờ báo rõ lý do (`room.reason`): `"none-in-roster"` (chưa có hệ này
+      trong roster — cần Companion Event), hay `"spent-elsewhere"` kèm `spentOn: string[]` (CÓ nhân
+      vật hợp nhưng thuật toán đã ưu tiên xếp cho Act quan trọng hơn — liệt kê rõ Act nào) — đây
+      chính là phần "gợi ý đổi" user yêu cầu ban đầu. `roomStatusText()` mới trong `renderTeamPlan`
+      hiện đúng 3 dạng thông báo tương ứng. Đổi điều kiện hiện breakdown phòng: trước chỉ hiện khi
+      Act có >1 phòng, giờ hiện cả khi Act chỉ có 1 phòng nhưng phòng đó KHÔNG được cover (để lý do
+      "đã ưu tiên cho Act khác" luôn hiển thị được, không chỉ khi có nhiều phòng).
+      Test: viết lại `static/test-team-plan.html` — fixture cũ (Task 9.10/9.11) phải sửa lại 1 chỗ
+      (fill 2 giai đoạn thay vì 1, tránh nhân vật hiếm bị lấp vào Act không quan trọng trước khi Act
+      trống hoàn toàn được cấp người) + thêm fixture mới đúng trọng tâm Task 9.12: 1 nhân vật Hydro
+      duy nhất, 2 Vigor, được 3 Act cùng cần (2 thường + 1 Boss) — verify Act Boss LUÔN giành được 1
+      lượt bất kể thứ tự trong input, chỉ đúng 1 Act thường còn lại giành được lượt kia, Act thường
+      thua cuộc báo đúng lý do `spent-elsewhere` kèm đúng tên Act đã nhận (bao gồm Act Boss), và UI
+      hiển thị đúng dòng "đã ưu tiên...cho: Act 3". **Chạy thật bằng Playwright + Chromium** — cả 3
+      file test "TẤT CẢ PASS". `pytest tests/` backend không đổi (bug thuần frontend) → 55/55 pass.
+
 - Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (32 test) đều pass offline.
   Lưu ý dài hạn: `theater_collector.py` parse wikitext seasonal — mùa sau wiki có thể đổi cấu
   trúc `{{Domain Enemies}}` và làm gãy parser; khi đó cần re-test thủ công Task 2 + curl thật

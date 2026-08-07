@@ -208,6 +208,108 @@
       );
     }
 
+    // ---- Fixture 7 (Task 9.11 — real bug report): an Act with 2 distinct
+    // "rooms" (variants with different advantage text within the same
+    // battle path) must be reported separately, not merged into one list —
+    // and coverage must reflect whether the single suggested team actually
+    // has a matching element for EACH room. ----
+    {
+      const twoRoomAct = {
+        act_name: "Act 2",
+        battles: [
+          {
+            battle_name: "Normal",
+            variants: [
+              { variant_index: 1, advantage: "Electro or Cryo characters have an advantage" },
+              { variant_index: 2, advantage: "Hydro characters have an advantage" },
+            ],
+          },
+        ],
+      };
+      const rooms = collectActRooms(twoRoomAct);
+      report(
+        "collectActRooms tách 2 phòng khác advantage thành 2 nhóm riêng (không gộp chung 1 danh sách)",
+        rooms.length === 2 &&
+          rooms[0].advantages.includes("Electro or Cryo characters have an advantage") &&
+          rooms[1].advantages.includes("Hydro characters have an advantage"),
+        JSON.stringify(rooms)
+      );
+
+      // Roster only has Electro -> covers room 1, NOT room 2 (no Hydro yet).
+      const roster = [{ name: "Electro Carry", element: "Electro", reserve: false }];
+      const plan = computeTeamPlan([twoRoomAct], roster);
+      const planRooms = plan.acts[0].rooms;
+      report(
+        "computeTeamPlan báo đúng: phòng Electro/Cryo được cover, phòng Hydro thì KHÔNG (chưa có hệ Hydro)",
+        planRooms.length === 2 && planRooms[0].covered === true && planRooms[1].covered === false,
+        JSON.stringify(planRooms)
+      );
+
+      // renderTeamPlan smoke test: 2 rooms with 1 uncovered renders both a
+      // list item per room and the "uncovered" styling hook.
+      const container = document.createElement("div");
+      renderTeamPlan(container, plan, roster);
+      const roomEls = container.querySelectorAll(".plan-act__room");
+      const uncoveredEls = container.querySelectorAll(".plan-act__room--uncovered");
+      report(
+        "renderTeamPlan hiển thị đúng 2 dòng phòng, 1 dòng có đánh dấu 'chưa cover'",
+        roomEls.length === 2 && uncoveredEls.length === 1,
+        `rooms=${roomEls.length} uncovered=${uncoveredEls.length}`
+      );
+
+      report(
+        "renderTeamPlan luôn có dòng disclaimer 'chỉ là gợi ý'",
+        container.querySelector(".team-plan__disclaimer") !== null
+      );
+    }
+
+    // ---- Fixture 8 (Task 9.12 — the actual feature requested): only 1
+    // Hydro character total, needed by 2 normal Acts AND the Boss Act. With
+    // only 2 Vigor, season-wide allocation must prioritize the Boss Act
+    // over both normal Acts (not just "whichever Act came first"), and the
+    // uncovered normal Act must explain WHERE that character went instead. ----
+    {
+      const acts = [act("Act 1", "Hydro"), act("Act 2", "Hydro"), act("Act 3", "Hydro")]; // Act 3 = Boss
+      const roster = [{ name: "Hydro Ace", element: "Hydro", reserve: false }];
+      const plan = computeTeamPlan(acts, roster);
+      const byName = Object.fromEntries(plan.acts.map((a) => [a.actName, a]));
+
+      report(
+        "Boss Act (Act 3) luôn giành được 1 trong 2 lượt Vigor của nhân vật hiếm, bất kể thứ tự Act",
+        byName["Act 3"].team.includes("Hydro Ace"),
+        JSON.stringify(byName["Act 3"])
+      );
+
+      const normalActsWithHydro = ["Act 1", "Act 2"].filter((n) => byName[n].team.includes("Hydro Ace"));
+      report(
+        "Chỉ ĐÚNG 1 trong 2 Act thường còn lại được dùng nhân vật đó (Vigor có hạn: Boss + 1 Act thường)",
+        normalActsWithHydro.length === 1,
+        JSON.stringify(normalActsWithHydro)
+      );
+
+      const uncoveredNormalAct = ["Act 1", "Act 2"].find((n) => !byName[n].team.includes("Hydro Ace"));
+      const uncoveredRoom = byName[uncoveredNormalAct].rooms[0];
+      report(
+        "Act thường không giành được thì phòng báo đúng lý do 'đã ưu tiên cho Act khác' (không phải 'chưa có trong roster')",
+        uncoveredRoom.covered === false && uncoveredRoom.reason === "spent-elsewhere",
+        JSON.stringify(uncoveredRoom)
+      );
+      report(
+        "...và liệt kê đúng các Act đã nhận nhân vật đó, gồm cả Act 3 (Boss)",
+        uncoveredRoom.spentOn.includes("Act 3"),
+        JSON.stringify(uncoveredRoom.spentOn)
+      );
+
+      const container = document.createElement("div");
+      renderTeamPlan(container, plan, roster);
+      const roomTexts = Array.from(container.querySelectorAll(".plan-act__room")).map((el) => el.textContent);
+      report(
+        "renderTeamPlan hiển thị dòng lý do 'đã ưu tiên...cho: Act 3' chứ không phải thông báo chung chung",
+        roomTexts.some((t) => t.includes("đã ưu tiên") && t.includes("Act 3")),
+        JSON.stringify(roomTexts)
+      );
+    }
+
     const allPass = resultsEl.querySelectorAll(".fail").length === 0;
     const summary = document.createElement("h2");
     summary.textContent = allPass ? "✅ TẤT CẢ PASS" : "❌ CÓ TEST FAIL";

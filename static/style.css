@@ -704,6 +704,26 @@ button {
   font-style: italic;
 }
 
+.plan-act__rooms {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+}
+
+.plan-act__room {
+  font-size: 12px;
+  color: #3a3a3c;
+  margin: 1px 0;
+}
+
+.plan-act__room--uncovered {
+  color: #8a4b00;
+}
+
+.team-plan__disclaimer {
+  color: #6e6e73;
+}
+
 .plan-act__team {
   font-size: 13px;
   margin: 2px 0;

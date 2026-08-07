@@ -49,15 +49,28 @@ function wikiToInlineText(raw) {
 // ---------------------------------------------------------------------------
 
 /**
- * Task 9.6: enemy icon <img> with a retry-once safety net.
+ * Task 9.6/9.11: enemy icon <img> with a delayed-retry safety net.
  *
  * Backend already does a server-side warm-up GET of the thumbnail URL
- * (app/enemy_icons.py) before ever handing it out, so this should rarely
- * fire — but it's a cheap belt-and-suspenders in case a particular icon is
- * still mid-generation on Fandom's side (e.g. very first time anyone, ever,
- * loads that enemy's page across a warm-up + page-load race). One retry
- * with a cache-busting query param; if that also fails, remove the broken
- * <img> instead of leaving a broken-image icon in the UI.
+ * (app/enemy_icons.py) before ever handing it out — but per a real bug
+ * report with browser DevTools screenshots (see PROJECT_MEMORY.md Task
+ * 9.11), the exact same URL (identical `cb=` query, nothing added) can
+ * fail to load the very first time and then load correctly a bit later
+ * with no change at all except elapsed wall-clock time: Fandom's thumbnail
+ * resizer generates a not-yet-cached size asynchronously, and a request
+ * that lands mid-generation can fail outright (not just come back the
+ * wrong size). No fixed number of milliseconds of server-side warm-up can
+ * *guarantee* generation is done by the time this <img> loads, so this is
+ * a second line of defense: retry the exact same URL, spaced out over real
+ * time, mirroring the manual "wait, then reload" workaround that was
+ * confirmed to work by hand.
+ *
+ * Deliberately reuses the identical iconUrl on every retry (no added query
+ * param like the old Task 9.6 `_retry=` one did) — if Fandom's own
+ * generation cache is keyed off the full URL, appending a new/different
+ * query string on each attempt could make every retry start generation
+ * over from scratch instead of ever landing on the URL that's already
+ * finished generating.
  */
 function buildEnemyIconEl(iconUrl) {
   const icon = document.createElement("img");
@@ -66,15 +79,22 @@ function buildEnemyIconEl(iconUrl) {
   icon.alt = "";
   icon.loading = "lazy";
 
-  let retried = false;
+  const RETRY_DELAYS_MS = [1500, 3000, 6000, 10000];
+  let attempt = 0;
   icon.addEventListener("error", () => {
-    if (!retried) {
-      retried = true;
-      const sep = iconUrl.includes("?") ? "&" : "?";
-      icon.src = `${iconUrl}${sep}_retry=${Date.now()}`;
+    if (attempt >= RETRY_DELAYS_MS.length) {
+      icon.remove();
       return;
     }
-    icon.remove();
+    const delay = RETRY_DELAYS_MS[attempt];
+    attempt += 1;
+    setTimeout(() => {
+      // Force a fresh request even though the URL string is unchanged —
+      // reassigning the identical value to .src is not guaranteed to
+      // re-trigger a load in every browser after a failed fetch.
+      icon.removeAttribute("src");
+      icon.src = iconUrl;
+    }, delay);
   });
 
   return icon;
@@ -343,6 +363,25 @@ function renderActs(container, acts) {
 //     CLAUDE.md "never guess game data" — so this stays an approximation,
 //     not a full unlock-timeline simulation).
 
+//   - Task 9.12 (feature request, not a bug — user wants season-wide
+//     allocation, not per-Act-in-isolation): the old algorithm solved each
+//     Act independently in isolation, in Act order — so a character could
+//     get "used up" on an early Act's room purely by chance while a later
+//     Act (possibly a Boss Act) needed that exact element more and had no
+//     other option. Fixed: `computeTeamPlan` now collects every Act's room
+//     requirement as a "coverage task" across the WHOLE season up front,
+//     ranks tasks by importance (Boss Acts first — that's what `reserve`
+//     was always meant to protect for — then by Act order as a tiebreak),
+//     and satisfies them in that order against one shared Vigor budget, so
+//     a scarce element goes to its most important Act first regardless of
+//     chronological order. This is a greedy heuristic, not a proven-optimal
+//     solver (an exact solve would need a real optimization library, which
+//     this project deliberately stays without — see "Decisions" in
+//     PROJECT_MEMORY.md, kept dependency-free on purpose) — for an
+//     uncovered room it reports WHY (no matching element in the roster at
+//     all, vs. a matching character exists but got prioritized for a more
+//     important Act instead) so the player can still override by hand.
+
 const BOSS_ACT_NAMES = new Set(["Act 3", "Act 6", "Act 8", "Act 10"]);
 const TEAM_SIZE = 4;
 
@@ -363,6 +402,37 @@ function collectActAdvantages(act) {
   return seen;
 }
 
+/**
+ * Task 9.11: an Act's advantage requirements can differ per "room" (variant)
+ * within the same battle path — e.g. this season's Act 2 has one room
+ * fine with Lightning/Cryo (and to avoid Hydro) and another room that
+ * specifically wants Hydro (real bug report, not a hypothetical). The old
+ * `collectActAdvantages` flattened every variant's advantage into one
+ * merged list, hiding that a single suggested team might satisfy one room
+ * and not the other. This groups by distinct advantage text instead, so
+ * each group ("room") can be shown and checked separately. Battles that are
+ * ALTERNATIVE difficulty choices (Task 9.10 — e.g. "Normal"/"Elite Assault")
+ * naturally collapse together here whenever they happen to ask for the same
+ * advantage, and stay distinct when they don't — either way this is display
+ * only, it doesn't change Vigor cost or the Task 9.10 fix (still 1 team/Act).
+ */
+function collectActRooms(act) {
+  const rooms = [];
+  for (const battle of act.battles || []) {
+    for (const variant of battle.variants || []) {
+      if (!variant.advantage) continue;
+      const lines = String(variant.advantage)
+        .split(/<br\s*\/?>/i)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length === 0) continue;
+      const key = lines.join(" | ");
+      if (!rooms.some((r) => r.key === key)) rooms.push({ key, advantages: lines });
+    }
+  }
+  return rooms;
+}
+
 /** True if a roster member's element is mentioned in at least one of the
  * act's advantage lines (advantage text keeps element/reaction names in
  * Latin script even after Vietnamese localization — see vi_localize.py). */
@@ -380,78 +450,192 @@ function matchesAdvantage(member, advantageLines) {
  */
 function computeTeamPlan(acts, roster) {
   const vigor = new Map(roster.map((m) => [m.name, 2]));
-  const planActs = [];
   const anyStartingFlag = roster.some((m) => m.starting);
+  const anyReserveFlag = roster.some((m) => m.reserve);
 
-  let actIndex = -1;
+  // Per-Act info, skipping Acts with no battle to plan for. `team` holds
+  // member OBJECTS while building (not names yet) so matchesAdvantage() and
+  // reserve checks stay easy; converted to names[] only in the final map.
+  const actInfos = [];
+  let idx = -1;
   for (const act of acts) {
-    const battleCount = (act.battles || []).length;
-    if (battleCount === 0) continue;
-    actIndex += 1; // only counts acts that actually have a battle to plan for
-
-    const isBoss = BOSS_ACT_NAMES.has(act.act_name);
-    const advantages = collectActAdvantages(act);
-    const wantReserve = isBoss;
-    // Task 9.10: only the very first planned Act is gated to Opening/Trial
-    // Cast — see module comment above for why later Acts aren't.
-    const requireStarting = actIndex === 0 && anyStartingFlag;
-
-    const available = roster.filter((m) => {
-      if ((vigor.get(m.name) || 0) <= 0) return false;
-      if (requireStarting && !m.starting) return false;
-      return true;
-    });
-    const sortByMatch = (a, b) =>
-      (matchesAdvantage(b, advantages) ? 1 : 0) - (matchesAdvantage(a, advantages) ? 1 : 0);
-
-    // Only dip into the fallback pool when the primary pool is completely
-    // empty — padding a team back up to TEAM_SIZE by pulling in a reserve
-    // character "just because there's room" would defeat the whole point
-    // of reserving them, even with a small roster.
-    const primaryPool = available.filter((m) => m.reserve === wantReserve).sort(sortByMatch);
-    const fallbackPool = available.filter((m) => m.reserve !== wantReserve).sort(sortByMatch);
-
-    let team;
-    let usedFallback = false;
-    if (primaryPool.length > 0) {
-      team = primaryPool.slice(0, TEAM_SIZE);
-    } else if (fallbackPool.length > 0) {
-      team = fallbackPool.slice(0, TEAM_SIZE);
-      usedFallback = true;
-    } else {
-      team = [];
-    }
-
-    // Task 9.10: exactly one Vigor cost per Act, not once per battles[]
-    // alternative — see module comment above.
-    for (const m of team) vigor.set(m.name, (vigor.get(m.name) || 0) - 1);
-
-    // Informational only (not costed separately) — e.g. ["Normal", "Elite Assault"].
-    const battleOptions = (act.battles || []).map((b) => b.battle_name).filter(Boolean);
-
-    planActs.push({
+    if ((act.battles || []).length === 0) continue;
+    idx += 1;
+    actInfos.push({
       actName: act.act_name,
-      isBoss,
-      advantages,
-      team: team.map((m) => m.name),
-      battleOptions,
-      startingCastOnly: requireStarting,
-      startingCastHint: actIndex === 0 && !anyStartingFlag,
-      warning:
-        team.length === 0
-          ? requireStarting
-            ? "Không nhân vật 'có sẵn từ đầu' nào còn Vigor — Act 1 chỉ chọn được từ Opening/Trial Cast."
-            : "Không còn nhân vật nào đủ Vigor — cần Companion Event để bổ sung."
-          : usedFallback
-          ? isBoss
-            ? "Không đủ nhân vật để dành — phải dùng tạm nhân vật thường cho Act Boss này."
-            : "Đã phải dùng tạm nhân vật để dành cho Boss ở Act thường này."
-          : null,
+      isBoss: BOSS_ACT_NAMES.has(act.act_name),
+      advantages: collectActAdvantages(act),
+      rooms: collectActRooms(act).map((r) => ({ advantages: r.advantages, covered: false })),
+      battleOptions: (act.battles || []).map((b) => b.battle_name).filter(Boolean),
+      // Task 9.10: only the very first planned Act is gated to Opening/
+      // Trial Cast — see module comment above for why later Acts aren't.
+      startingCastOnly: idx === 0 && anyStartingFlag,
+      startingCastHint: idx === 0 && !anyStartingFlag,
+      team: [],
     });
   }
 
+  // Task 9.12: every (Act, room) coverage requirement across the WHOLE
+  // season, ranked Boss-Acts-first (weight 2) then by Act order — see
+  // module comment above.
+  const tasks = [];
+  actInfos.forEach((info, actListIndex) => {
+    info.rooms.forEach((_room, roomIndex) => {
+      tasks.push({ actListIndex, roomIndex, weight: info.isBoss ? 2 : 1 });
+    });
+  });
+  tasks.sort((a, b) => b.weight - a.weight || a.actListIndex - b.actListIndex || a.roomIndex - b.roomIndex);
+
+  const assignedActsByMember = new Map(); // member name -> actName[]
+
+  function assignToAct(info, member) {
+    info.team.push(member);
+    vigor.set(member.name, (vigor.get(member.name) || 0) - 1);
+    if (!assignedActsByMember.has(member.name)) assignedActsByMember.set(member.name, []);
+    assignedActsByMember.get(member.name).push(info.actName);
+  }
+
+  for (const task of tasks) {
+    const info = actInfos[task.actListIndex];
+    const room = info.rooms[task.roomIndex];
+    if (room.covered) continue;
+    // Might already be covered incidentally by a teammate assigned for a
+    // different room in this same Act.
+    if (info.team.some((m) => matchesAdvantage(m, room.advantages))) {
+      room.covered = true;
+      continue;
+    }
+    if (info.team.length >= TEAM_SIZE) continue; // Act's team already full
+
+    const candidates = roster.filter((m) => {
+      if ((vigor.get(m.name) || 0) <= 0) return false;
+      if (info.startingCastOnly && !m.starting) return false;
+      if (info.team.includes(m)) return false;
+      return matchesAdvantage(m, room.advantages);
+    });
+    // Boss Acts get first claim on `reserve` members (the whole point of
+    // reserving them); normal Acts prefer a non-reserve alternative when
+    // one exists, so reserve members stay free for a Boss Act later.
+    candidates.sort((a, b) => {
+      const aLate = info.isBoss ? (a.reserve ? 0 : 1) : a.reserve ? 1 : 0;
+      const bLate = info.isBoss ? (b.reserve ? 0 : 1) : b.reserve ? 1 : 0;
+      return aLate - bLate;
+    });
+
+    if (candidates.length > 0) {
+      assignToAct(info, candidates[0]);
+      room.covered = true;
+    }
+  }
+
+  // Fill remaining slots — doesn't affect room coverage (already resolved
+  // above), just realism: a real Act still fields characters even once
+  // every specific element requirement is met. Two phases, in this order
+  // on purpose: guaranteeing every Act has *at least 1* member (Phase A,
+  // Boss-Acts-first priority, same as the coverage pass) must run to
+  // completion BEFORE any Act gets padded past its first member (Phase B)
+  // — otherwise a low-priority Act could soak up the last bit of a scarce
+  // character's Vigor as a "nice to have" 2nd/3rd filler while a
+  // still-empty Act (e.g. one whose own room had no element match at all)
+  // gets left with literally nobody.
+  const fillPriority = actInfos
+    .map((info, i) => ({ info, i }))
+    .sort((a, b) => (b.info.isBoss ? 1 : 0) - (a.info.isBoss ? 1 : 0) || a.i - b.i);
+
+  for (const { info } of fillPriority) {
+    if (info.team.length > 0) continue;
+    const wantReserve = info.isBoss;
+    const fillers = roster.filter((m) => {
+      if ((vigor.get(m.name) || 0) <= 0) return false;
+      if (info.startingCastOnly && !m.starting) return false;
+      return !info.team.includes(m);
+    });
+    const primary = fillers.filter((m) => m.reserve === wantReserve);
+    const pick = (primary.length > 0 ? primary : fillers)[0];
+    if (pick) assignToAct(info, pick);
+  }
+
+  for (const info of actInfos) {
+    const wantReserve = info.isBoss;
+    const fillers = roster.filter((m) => {
+      if ((vigor.get(m.name) || 0) <= 0) return false;
+      if (info.startingCastOnly && !m.starting) return false;
+      return !info.team.includes(m);
+    });
+    const primary = fillers.filter((m) => m.reserve === wantReserve);
+    const fallback = fillers.filter((m) => m.reserve !== wantReserve);
+    for (const m of primary.length > 0 ? primary : fallback) {
+      if (info.team.length >= TEAM_SIZE) break;
+      assignToAct(info, m);
+    }
+  }
+
+  // Uncovered-room hints: is there a matching roster member at all, and if
+  // so, which more-important Act(s) did the season-wide pass send them to
+  // instead? This is the concrete "gợi ý đổi" the season-wide pass enables.
+  for (const info of actInfos) {
+    for (const room of info.rooms) {
+      if (room.covered) continue;
+      const compatible = roster.filter((m) => matchesAdvantage(m, room.advantages));
+      if (compatible.length === 0) {
+        room.reason = "none-in-roster";
+      } else {
+        const elsewhere = new Set();
+        for (const m of compatible) {
+          for (const actName of assignedActsByMember.get(m.name) || []) elsewhere.add(actName);
+        }
+        room.spentOn = Array.from(elsewhere);
+        room.reason = room.spentOn.length > 0 ? "spent-elsewhere" : "no-vigor-left";
+      }
+    }
+  }
+
+  function buildWarning(info) {
+    if (info.team.length === 0) {
+      return info.startingCastOnly
+        ? "Không nhân vật 'có sẵn từ đầu' nào còn Vigor — Act 1 chỉ chọn được từ Opening/Trial Cast."
+        : "Không còn nhân vật nào đủ Vigor — cần Companion Event để bổ sung.";
+    }
+    const hasReserveMember = info.team.some((m) => m.reserve);
+    if (info.isBoss && anyReserveFlag && !hasReserveMember) {
+      return "Chưa có nhân vật để dành nào được xếp vào Act Boss này — đang dùng tạm nhân vật thường.";
+    }
+    if (!info.isBoss && hasReserveMember) {
+      return "Đã phải dùng tạm nhân vật để dành cho Boss ở Act thường này (do thiếu lựa chọn khác).";
+    }
+    return null;
+  }
+
+  const planActs = actInfos.map((info) => ({
+    actName: info.actName,
+    isBoss: info.isBoss,
+    advantages: info.advantages,
+    rooms: info.rooms.map((r) => ({
+      advantages: r.advantages,
+      covered: r.covered,
+      reason: r.reason,
+      spentOn: r.spentOn,
+    })),
+    team: info.team.map((m) => m.name),
+    battleOptions: info.battleOptions,
+    startingCastOnly: info.startingCastOnly,
+    startingCastHint: info.startingCastHint,
+    warning: buildWarning(info),
+  }));
+
   const vigorLeft = roster.map((m) => ({ name: m.name, left: vigor.get(m.name) || 0 }));
   return { acts: planActs, vigorLeft };
+}
+
+/** Task 9.12: human-readable status line for one room's coverage, including
+ * *why* an uncovered room is uncovered — the concrete "gợi ý đổi" the
+ * season-wide allocation enables (see computeTeamPlan). */
+function roomStatusText(room) {
+  if (room.covered) return "✓ đội hình gợi ý đã có";
+  if (room.reason === "none-in-roster") return "⚠ chưa có nhân vật hệ này trong roster — cần Companion Event";
+  if (room.reason === "spent-elsewhere" && room.spentOn && room.spentOn.length > 0)
+    return `⚠ đã ưu tiên nhân vật hệ này cho: ${room.spentOn.join(", ")} — đổi thủ công nếu muốn ưu tiên phòng này hơn`;
+  return "⚠ đội hình gợi ý CHƯA có nhân vật hợp (đã hết Vigor)";
 }
 
 function renderTeamPlan(container, plan, roster) {
@@ -472,6 +656,19 @@ function renderTeamPlan(container, plan, roster) {
     "(thêm nhân vật) trước; khi đã đủ quân thì dồn vào Wondrous Boon — chọn boon nâng đúng hệ/phản ứng " +
     "ghi trong \"Lợi thế\" của Act sắp tới, nhất là ngay trước các Act Boss.";
   container.appendChild(tip);
+
+  // Task 9.11: every team below is a starting-point suggestion, not a fixed
+  // answer — sorted by best element match against a simplistic single-Act
+  // view, it can't see the whole-season picture (e.g. "use this carry here
+  // so a different one is free for the next Act's room instead"). Adjust by
+  // hand against your actual roster/goals.
+  const disclaimer = document.createElement("p");
+  disclaimer.className = "team-plan__tip team-plan__disclaimer";
+  disclaimer.textContent =
+    "Lưu ý: đội hình dưới đây là GỢI Ý tự động phân bổ xuyên suốt cả mùa (ưu tiên Act Boss trước) " +
+    "theo thuật toán đơn giản, không phải lời giải tối ưu tuyệt đối — kiểm tra dòng \"Phòng\" bên " +
+    "dưới mỗi Act (nếu có) và tự điều chỉnh theo roster/ưu tiên thật của bạn khi cần.";
+  container.appendChild(disclaimer);
 
   for (const act of plan.acts) {
     const card = document.createElement("div");
@@ -510,6 +707,23 @@ function renderTeamPlan(container, plan, roster) {
       opts.className = "plan-act__battle-options";
       opts.textContent = `Lựa chọn độ khó (chọn 1, không phải đánh cả hai): ${act.battleOptions.join(" / ")}`;
       card.appendChild(opts);
+    }
+
+    // Task 9.12: always surface an uncovered room's reason, even for a
+    // single-room Act — that's the actionable "where did it go instead"
+    // info the season-wide pass adds. A single covered room is redundant
+    // with the "Lợi thế" line above, so it's the only case skipped.
+    const roomsToShow = act.rooms.length > 1 || act.rooms.some((r) => !r.covered);
+    if (roomsToShow) {
+      const roomsList = document.createElement("ul");
+      roomsList.className = "plan-act__rooms";
+      act.rooms.forEach((room, i) => {
+        const li = document.createElement("li");
+        li.className = "plan-act__room" + (room.covered ? "" : " plan-act__room--uncovered");
+        li.textContent = `Phòng ${i + 1} (${room.advantages.join(" · ")}): ${roomStatusText(room)}`;
+        roomsList.appendChild(li);
+      });
+      card.appendChild(roomsList);
     }
 
     if (act.startingCastOnly) {

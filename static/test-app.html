@@ -172,6 +172,43 @@
     report("Badge bounty chỉ xuất hiện đúng 1 lần (Boss Bounty)", bountyBadges.length === 1,
       `got ${bountyBadges.length}`);
 
+    // Task 9.11: enemy icon delayed-retry (buildEnemyIconEl) — same exact
+    // URL retried across the whole budget (no query added), removed only
+    // once the budget is exhausted. setTimeout is monkey-patched to run
+    // immediately so this test doesn't actually wait ~20s of real delays.
+    {
+      const originalSetTimeout = window.setTimeout;
+      window.setTimeout = (fn) => { fn(); return 0; };
+      try {
+        const iconUrl = "https://example/icon.png?cb=123";
+        const icon = buildEnemyIconEl(iconUrl);
+        const wrapper = document.createElement("div");
+        wrapper.appendChild(icon);
+
+        report("buildEnemyIconEl: src ban đầu đúng bằng iconUrl gốc", icon.getAttribute("src") === iconUrl);
+
+        // 4 failures = within the retry budget -> must keep reusing the
+        // exact same URL every time (no _retry=/cache-bust param added).
+        for (let i = 0; i < 4; i++) icon.dispatchEvent(new Event("error"));
+        report(
+          "Sau nhiều lần lỗi vẫn dùng lại ĐÚNG url gốc (không đổi query mỗi lần retry)",
+          icon.getAttribute("src") === iconUrl,
+          icon.getAttribute("src")
+        );
+        report("Icon vẫn còn trong DOM khi còn trong ngân sách retry", icon.parentNode === wrapper);
+
+        // 5th failure = budget exhausted -> icon removes itself instead of
+        // leaving a broken-image glyph in the UI.
+        icon.dispatchEvent(new Event("error"));
+        report(
+          "Vượt quá số lần retry cho phép -> icon tự gỡ khỏi DOM thay vì hiện icon vỡ",
+          icon.parentNode === null
+        );
+      } finally {
+        window.setTimeout = originalSetTimeout;
+      }
+    }
+
     const allPass = resultsEl.querySelectorAll(".fail").length === 0;
     const summary = document.createElement("h2");
     summary.textContent = allPass ? "✅ TẤT CẢ PASS" : "❌ CÓ TEST FAIL";
