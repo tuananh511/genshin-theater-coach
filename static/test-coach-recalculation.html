@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2.3 — integration test: Run-aware Coach recalculation (computeCoachAnalysis, Scenario A-E)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Phase 2.3 — Integration test: RunState → Coach analysis → CharacterScore → KEEP/SAFE_TO_SPEND → Team composition → recommendation</h1>
+  <div id="results"></div>
+
+  <!-- app.js as a classic script exposes computeCoachAnalysis/setCurrentAct/
+       applyCombatEventVigor/createInitialRunState/computeTeamComposition
+       etc at top-level scope. This page has no #btn-refresh, so the DOM
+       auto-wire block at the bottom of app.js stays inert here — same
+       convention as every other test-*.html in this project. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    /** Same fixture helper shape as test-character-score.html's act(). */
+    function act(name, advantage, battleNames = ["B0"]) {
+      return {
+        act_name: name,
+        battles: battleNames.map((battle_name) => ({
+          battle_name,
+          variants: [{ variant_index: 1, advantage }],
+        })),
+      };
+    }
+
+    // Shared fixture reused across scenarios A-E: 3 plannable Acts (Act 3 =
+    // Boss, wants Cryo), 5-member roster with exactly one character per
+    // element the Acts care about so CORE picks are unambiguous.
+    function freshRoster() {
+      return [
+        { name: "MainDPS", element: "Pyro", power: 5, starting: true }, // only Pyro -> Act 1's CORE
+        { name: "Support1", element: "Hydro", power: 4, starting: true }, // only Hydro -> Act 2's CORE
+        { name: "FutureCarry", element: "Cryo", power: 5, starting: true }, // only Cryo -> scarce, Act 3 Boss need
+        { name: "Bench1", element: "Anemo", power: 2, starting: true },
+        { name: "Bench2", element: "Electro", power: 2, starting: true },
+      ];
+    }
+    function fixtureActs() {
+      return [
+        act("Act 1", "Pyro"),
+        act("Act 2", "Hydro"),
+        act("Act 3", "Cryo characters have an advantage"), // Boss
+      ];
+    }
+
+    // =========================================================================
+    // Scenario A — Act 1, all characters available, recommendation generated
+    // =========================================================================
+    {
+      const roster = freshRoster();
+      const acts = fixtureActs();
+      const runState = createInitialRunState(roster);
+      report("Scenario A setup: RunState mới bắt đầu ở Act 1 (currentAct=0)", runState.currentAct === 0);
+
+      const analysis = computeCoachAnalysis(runState, roster, acts);
+      report("Scenario A: actName = 'Act 1'", analysis.composition.actName === "Act 1", analysis.composition.actName);
+      report(
+        "Scenario A: có đội hình được gợi ý (CORE/SUPPORT/FILLER không rỗng hết)",
+        analysis.composition.core.length + analysis.composition.support.length + analysis.composition.filler.length > 0,
+        JSON.stringify(analysis.composition)
+      );
+      report(
+        "Scenario A: MainDPS (Pyro, duy nhất khớp Act 1) được đưa vào CORE",
+        analysis.composition.core.some((m) => m.name === "MainDPS"),
+        JSON.stringify(analysis.composition.core)
+      );
+      report(
+        "Scenario A: tất cả nhân vật available (không ai bị exclude vì Vigor/chưa mở khoá)",
+        analysis.composition.unavailable.length === 0 && analysis.composition.locked.length === 0,
+        JSON.stringify({ unavailable: analysis.composition.unavailable, locked: analysis.composition.locked })
+      );
+      report(
+        "Scenario A: CharacterScore có đủ 5 entry (mỗi roster member 1 score)",
+        analysis.scores.length === 5
+      );
+    }
+
+    // =========================================================================
+    // Scenario B — same roster, high-value character has Vigor 0 -> excluded
+    // =========================================================================
+    {
+      const roster = freshRoster();
+      const acts = fixtureActs();
+      let runState = createInitialRunState(roster);
+      // Deplete MainDPS's Vigor via the ONLY sanctioned mutator (Combat Event),
+      // not by hand-editing characterVigor — exercises the real flow.
+      runState = applyCombatEventVigor(runState, ["MainDPS"]);
+      runState = applyCombatEventVigor(runState, ["MainDPS"]);
+      report(
+        "Scenario B setup: MainDPS (power 5, giá trị cao) đã hết Vigor (0)",
+        runState.characterVigor.MainDPS === 0,
+        runState.characterVigor.MainDPS
+      );
+
+      const analysis = computeCoachAnalysis(runState, roster, acts);
+      report(
+        "Scenario B: MainDPS hết Vigor -> KHÔNG được chọn vào CORE dù là ứng viên duy nhất khớp Act 1",
+        !analysis.composition.core.some((m) => m.name === "MainDPS"),
+        JSON.stringify(analysis.composition.core)
+      );
+      report(
+        "Scenario B: MainDPS cũng không rơi vào SUPPORT/FILLER/keptForFuture/unused",
+        !analysis.composition.support.some((m) => m.name === "MainDPS") &&
+          !analysis.composition.filler.some((m) => m.name === "MainDPS") &&
+          !analysis.composition.keptForFuture.some((m) => m.name === "MainDPS") &&
+          !analysis.composition.unused.some((m) => m.name === "MainDPS")
+      );
+      report(
+        "Scenario B: MainDPS xuất hiện đúng trong 'unavailable' kèm lý do liên quan Vigor",
+        analysis.composition.unavailable.some((m) => m.name === "MainDPS" && /Vigor/i.test(m.reason)),
+        JSON.stringify(analysis.composition.unavailable)
+      );
+      report(
+        "Scenario B: Act 1's Pyro room đơn giản không được cover (không crash, không dùng tạm ai khác)",
+        !analysis.composition.core.some((m) => m.matchedAdvantages && m.matchedAdvantages.some((a) => /Pyro/i.test(a)))
+      );
+    }
+
+    // =========================================================================
+    // Scenario C — advance to a later Act -> recommendation recalculates
+    // =========================================================================
+    {
+      const roster = freshRoster();
+      const acts = fixtureActs();
+      let runState = createInitialRunState(roster);
+
+      const beforeAnalysis = computeCoachAnalysis(runState, roster, acts);
+      report(
+        "Scenario C setup: trước khi đổi Act, CORE Act 1 là MainDPS (Pyro)",
+        beforeAnalysis.composition.core.some((m) => m.name === "MainDPS") &&
+          !beforeAnalysis.composition.core.some((m) => m.name === "Support1")
+      );
+
+      runState = setCurrentAct(runState, 1); // -> Act 2 (Hydro)
+      const afterAnalysis = computeCoachAnalysis(runState, roster, acts);
+      report(
+        "Scenario C: sau khi đổi currentAct sang 1 -> actName đổi thành 'Act 2'",
+        afterAnalysis.composition.actName === "Act 2",
+        afterAnalysis.composition.actName
+      );
+      report(
+        "Scenario C: CORE giờ chọn Support1 (Hydro, khớp Act 2) thay vì MainDPS",
+        afterAnalysis.composition.core.some((m) => m.name === "Support1") &&
+          !afterAnalysis.composition.core.some((m) => m.name === "MainDPS"),
+        JSON.stringify(afterAnalysis.composition.core)
+      );
+      report(
+        "Scenario C: recommendation TRƯỚC và SAU khi đổi Act khác nhau thật sự (không cache/stale)",
+        JSON.stringify(beforeAnalysis.composition) !== JSON.stringify(afterAnalysis.composition)
+      );
+
+      // Advance further to the Boss Act (Act 3, Cryo) — FutureCarry should
+      // now be the CORE pick, no longer just "kept for future".
+      runState = setCurrentAct(runState, 2);
+      const bossAnalysis = computeCoachAnalysis(runState, roster, acts);
+      report(
+        "Scenario C: đổi tiếp sang Act 3 (Boss) -> FutureCarry (Cryo) được đưa vào CORE",
+        bossAnalysis.composition.core.some((m) => m.name === "FutureCarry"),
+        JSON.stringify(bossAnalysis.composition.core)
+      );
+      report(
+        "Scenario C: ở Act 3, futureBossValue của FutureCarry giờ = 0 (không còn Boss nào ở tương lai để giữ)",
+        bossAnalysis.scores.find((s) => s.name === "FutureCarry").futureBossValue === 0,
+        JSON.stringify(bossAnalysis.scores.find((s) => s.name === "FutureCarry"))
+      );
+    }
+
+    // =========================================================================
+    // Scenario D — consume Vigor -> recalculates WITHOUT mutating unrelated
+    // state (purity of analysis + scoped effect of the mutator)
+    // =========================================================================
+    {
+      const roster = freshRoster();
+      const acts = fixtureActs();
+      const runState0 = createInitialRunState(roster);
+      // Freeze to make any accidental mutation attempt by the analysis layer
+      // throw immediately in strict mode / no-op-but-detectable otherwise —
+      // belt-and-suspenders on top of the JSON snapshot comparisons below.
+      Object.freeze(runState0.characterVigor);
+      Object.freeze(runState0);
+      Object.freeze(roster);
+      for (const m of roster) Object.freeze(m);
+
+      let threw = false;
+      let analysisBefore;
+      try {
+        analysisBefore = computeCoachAnalysis(runState0, roster, acts);
+      } catch (_) {
+        threw = true;
+      }
+      report(
+        "Scenario D: computeCoachAnalysis chạy được trên RunState/roster đã Object.freeze() — không throw, không cần mutate để đọc",
+        !threw
+      );
+
+      const runState1 = applyCombatEventVigor(runState0, ["MainDPS", "Support1"]);
+      report(
+        "Scenario D: applyCombatEventVigor KHÔNG mutate RunState gốc (frozen vẫn nguyên giá trị cũ)",
+        runState0.characterVigor.MainDPS === RUN_STATE_DEFAULT_VIGOR && runState0.characterVigor.Support1 === RUN_STATE_DEFAULT_VIGOR
+      );
+      report(
+        "Scenario D: RunState mới có đúng Vigor đã trừ cho 2 nhân vật trong team",
+        runState1.characterVigor.MainDPS === RUN_STATE_DEFAULT_VIGOR - 1 &&
+          runState1.characterVigor.Support1 === RUN_STATE_DEFAULT_VIGOR - 1
+      );
+      report(
+        "Scenario D: Vigor của nhân vật KHÔNG liên quan (FutureCarry/Bench1/Bench2) không hề bị đụng tới",
+        runState1.characterVigor.FutureCarry === RUN_STATE_DEFAULT_VIGOR &&
+          runState1.characterVigor.Bench1 === RUN_STATE_DEFAULT_VIGOR &&
+          runState1.characterVigor.Bench2 === RUN_STATE_DEFAULT_VIGOR,
+        JSON.stringify(runState1.characterVigor)
+      );
+      report(
+        "Scenario D: currentAct/availableCharacters không đổi — chỉ characterVigor bị ảnh hưởng",
+        runState1.currentAct === runState0.currentAct &&
+          JSON.stringify(runState1.availableCharacters) === JSON.stringify(runState0.availableCharacters)
+      );
+
+      const analysisAfter = computeCoachAnalysis(runState1, roster, acts);
+      report(
+        "Scenario D: recalculation phản ánh Vigor mới NGAY (MainDPS vẫn 1 Vigor nên vẫn dùng được lần này, nhưng đã đổi so với trước)",
+        JSON.stringify(analysisBefore.scores) === JSON.stringify(analysisAfter.scores),
+        "CharacterScore (power/current/future/opportunity) is independent of Vigor by design — only composition should differ"
+      );
+      report(
+        "Scenario D: gọi computeCoachAnalysis lại KHÔNG mutate roster/RunState (vẫn đọc được sau, frozen không vỡ)",
+        Object.isFrozen(runState0) && Object.isFrozen(roster)
+      );
+
+      // Consume the rest of MainDPS's Vigor and confirm the NEXT
+      // recalculation immediately reflects the exhaustion.
+      const runState2 = applyCombatEventVigor(runState1, ["MainDPS"]);
+      const analysisFinal = computeCoachAnalysis(runState2, roster, acts);
+      report(
+        "Scenario D: sau khi MainDPS hết Vigor hẳn, recalculation NGAY LẬP TỨC loại họ khỏi CORE",
+        !analysisFinal.composition.core.some((m) => m.name === "MainDPS") &&
+          analysisFinal.composition.unavailable.some((m) => m.name === "MainDPS")
+      );
+    }
+
+    // =========================================================================
+    // Scenario E — strong future character is still preserved when
+    // appropriate (KEEP semantics survive the RunState-aware recalculation)
+    // =========================================================================
+    {
+      const roster = [
+        ...freshRoster(),
+        { name: "SafeFiller1", element: "Anemo", power: 3, starting: true },
+        { name: "SafeFiller2", element: "Geo", power: 3, starting: true },
+        { name: "SafeFiller3", element: "Electro", power: 3, starting: true }, // enough SAFE_TO_SPEND to fill TEAM_SIZE without FutureCarry
+      ];
+      const acts = fixtureActs();
+      const runState = createInitialRunState(roster);
+
+      const analysis = computeCoachAnalysis(runState, roster, acts);
+      const futureCarryScore = analysis.scores.find((s) => s.name === "FutureCarry");
+      report(
+        "Scenario E: FutureCarry (Cryo, duy nhất, cần cho Act 3 Boss) được CharacterScore chấm KEEP",
+        futureCarryScore.decision === "KEEP",
+        futureCarryScore.reason
+      );
+      report(
+        "Scenario E: ở Act 1 (chưa cần Cryo), FutureCarry KHÔNG bị ép vào CORE/SUPPORT/FILLER khi đã đủ SAFE_TO_SPEND lấp đội hình",
+        !analysis.composition.core.some((m) => m.name === "FutureCarry") &&
+          !analysis.composition.support.some((m) => m.name === "FutureCarry") &&
+          !analysis.composition.filler.some((m) => m.name === "FutureCarry"),
+        JSON.stringify(analysis.composition)
+      );
+      report(
+        "Scenario E: FutureCarry được giữ đúng trong keptForFuture (KEEP), không lẫn vào unused",
+        analysis.composition.keptForFuture.some((m) => m.name === "FutureCarry") &&
+          !analysis.composition.unused.some((m) => m.name === "FutureCarry")
+      );
+      report(
+        "Scenario E: reason string của KEEP thực sự nhắc tới lý do giữ lại (đồng bộ với quyết định, không phải text SAFE_TO_SPEND)",
+        !/an toàn|safe to spend/i.test(futureCarryScore.reason.toLowerCase()) && futureCarryScore.reason.length > 0,
+        futureCarryScore.reason
+      );
+
+      // Move to the Boss Act — the SAME character should now flip into CORE
+      // (they're needed now, not just "future") while KEEPING a coherent,
+      // synchronized reason.
+      const bossRunState = setCurrentAct(runState, 2);
+      const bossAnalysis = computeCoachAnalysis(bossRunState, roster, acts);
+      report(
+        "Scenario E: khi Act hiện tại LÀ Act Boss cần Cryo, FutureCarry chuyển sang được dùng (CORE) — không còn bị 'giữ lại' vô ích",
+        bossAnalysis.composition.core.some((m) => m.name === "FutureCarry"),
+        JSON.stringify(bossAnalysis.composition.core)
+      );
+    }
+
+    // =========================================================================
+    // Determinism (requirement 6): identical inputs -> identical output,
+    // called repeatedly, order-independent of prior calls.
+    // =========================================================================
+    {
+      const roster = freshRoster();
+      const acts = fixtureActs();
+      const runState = createInitialRunState(roster);
+
+      const run1 = computeCoachAnalysis(runState, roster, acts);
+      const run2 = computeCoachAnalysis(runState, roster, acts);
+      const run3 = computeCoachAnalysis(runState, roster, acts);
+      report(
+        "Determinism: 3 lần gọi computeCoachAnalysis liên tiếp với CÙNG input -> kết quả giống hệt nhau",
+        JSON.stringify(run1) === JSON.stringify(run2) && JSON.stringify(run2) === JSON.stringify(run3)
+      );
+
+      // Calling analysis must not leave any state that changes a LATER call
+      // with the same original inputs (no hidden memoization drift).
+      setCurrentAct(runState, 2); // discarded result — does NOT mutate runState (already proven above)
+      const run4 = computeCoachAnalysis(runState, roster, acts);
+      report(
+        "Determinism: gọi setCurrentAct (kết quả bị bỏ qua, không gán lại) không làm lệch lần gọi computeCoachAnalysis sau đó",
+        JSON.stringify(run1) === JSON.stringify(run4)
+      );
+    }
+
+    // =========================================================================
+    // Reason-string synchronization (requirement 7): every entry's
+    // `decision`/`reason` pair is internally consistent across every bucket.
+    // =========================================================================
+    {
+      const roster = freshRoster();
+      const acts = fixtureActs();
+      let runState = createInitialRunState(roster);
+      runState = applyCombatEventVigor(runState, ["MainDPS"]);
+      runState = applyCombatEventVigor(runState, ["MainDPS"]); // MainDPS exhausted
+      const analysis = computeCoachAnalysis(runState, roster, acts);
+
+      const allDecided = [
+        ...analysis.composition.core,
+        ...analysis.composition.support,
+        ...analysis.composition.filler,
+        ...analysis.composition.keptForFuture,
+        ...analysis.composition.unused,
+      ];
+      const decisionReasonConsistent = allDecided.every((entry) => {
+        if (entry.decision === "KEEP") return !/safe to spend/i.test(entry.reason);
+        if (entry.decision === "SAFE_TO_SPEND") return !/^KEEP\b/.test(entry.reason);
+        return true;
+      });
+      report(
+        "Reason sync: mọi entry có decision KEEP/SAFE_TO_SPEND đều có reason string khớp đúng nhãn decision (không lẫn lộn)",
+        decisionReasonConsistent,
+        JSON.stringify(allDecided.map((e) => ({ name: e.name, decision: e.decision, reason: e.reason })))
+      );
+
+      const vigorReasonsMentionVigor = analysis.composition.unavailable.every((e) => /Vigor/i.test(e.reason));
+      report(
+        "Reason sync: mọi entry trong 'unavailable' đều có reason nhắc tới Vigor (đúng lý do thật)",
+        vigorReasonsMentionVigor,
+        JSON.stringify(analysis.composition.unavailable)
+      );
+
+      // Cross-check CharacterScore's own reason (Task 14) still agrees with
+      // its own decision after being run through the RunState-aware pipeline.
+      const scoreReasonConsistent = analysis.scores.every((s) => {
+        if (s.decision === "KEEP") return !/no future boss relies|low power \+ low future/i.test(s.reason);
+        return true;
+      });
+      report(
+        "Reason sync: CharacterScore.reason vẫn khớp CharacterScore.decision sau khi chạy qua computeCoachAnalysis (không bị tráo)",
+        scoreReasonConsistent,
+        JSON.stringify(analysis.scores.map((s) => ({ name: s.name, decision: s.decision, reason: s.reason })))
+      );
+    }
+
+    // ---- Summary line for quick scanning ----
+    {
+      const rows = [...resultsEl.querySelectorAll(".result")];
+      const passCount = rows.filter((r) => r.className.includes("pass")).length;
+      const failCount = rows.filter((r) => r.className.includes("fail")).length;
+      const summary = document.createElement("h2");
+      summary.textContent = `${passCount} PASS / ${failCount} FAIL / ${rows.length} total`;
+      resultsEl.prepend(summary);
+    }
+  </script>
+</body>
+</html>

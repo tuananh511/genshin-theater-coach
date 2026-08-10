@@ -854,6 +854,158 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       phase này) — người chơi tự chịu trách nhiệm không bấm "Ghi nhận Combat Event" 2 lần cho
       cùng 1 Act.
 
+- [x] **Task 21 (Phase 2.3) — Run-aware Coach recalculation**. Gom flow "RunState -> Coach
+      analysis -> CharacterScore -> KEEP/SAFE_TO_SPEND -> Team composition -> recommendation"
+      thành 1 hàm pure duy nhất, và wire nốt `availableCharacters` (giới hạn còn lại của Task 20)
+      vào composition. KHÔNG đụng `computeTeamPlan`, KHÔNG event/boon/simulation mới, KHÔNG
+      scraping/backend mới, KHÔNG sửa lại luật KEEP/SAFE_TO_SPEND hay thuật toán CORE (Task 17)
+      đã có.
+      **1. `computeCoachAnalysis(runState, roster, acts)`** (hàm mới, pure): 1 điểm vào duy nhất
+      — tự suy `currentActIndex`/`vigorByName`/`availableNames` từ `runState` rồi gọi
+      `computeRosterScores` + `computeTeamComposition`, trả về `{ plannableActs, currentActIndex,
+      scores, composition }`. `refreshRosterUi()` đổi sang gọi hàm này thay vì tự suy 2 tham số
+      + gọi `computeTeamComposition` tay như Task 20 — giờ chỉ có 1 chỗ derive "RunState nghĩa là
+      gì cho Coach lúc này", tránh lệch nhau giữa các nơi gọi trong tương lai.
+      **2. `availableCharacters` được wire vào `computeTeamComposition`** (tham số mới thứ 5
+      `availableNames`, Set tên): nhân vật không có trong `availableNames` bị loại khỏi
+      CORE/SUPPORT/FILLER, đưa vào bucket mới `locked` (reason riêng, không lẫn với
+      `unavailable` của Vigor). **Chỉ áp dụng khi `currentActIndex === 0`** — cùng quy tắc
+      `idx === 0` mà `computeTeamPlan` đã dùng cho cờ `starting` (Task 9.10): app này chưa có cơ
+      chế Companion Event thật để MỞ RỘNG `availableCharacters` theo thời gian, nên áp dụng gate
+      này cho mọi Act sẽ sai (khoá nhân vật vĩnh viễn cả run chỉ vì họ không nằm trong Opening
+      Cast) — quyết định kiến trúc, ghi lại ở đây để phase sau không hiểu nhầm là bug.
+      **3. Nhân vật vừa hết Vigor vừa bị khoá (edge case)**: chỉ liệt kê 1 lần, ở `unavailable`
+      (Vigor là lý do "chốt hơn" — dù mở khoá vẫn không dùng được).
+      **4. Persist qua RunState**: không đổi gì — `computeCoachAnalysis` chỉ ĐỌC `runState`, mọi
+      mutate vẫn chỉ qua `setCurrentAct`/`applyCombatEventVigor` (Task 20) như cũ.
+      **Purity/determinism (yêu cầu 5-6)**: `computeCoachAnalysis` và mọi hàm nó gọi đều pure —
+      không có hàm nào trong chuỗi ghi vào `runState`/`roster`/localStorage; test tích hợp mới
+      (mục dưới) xác nhận chạy được cả trên `Object.freeze()`-ed input mà không throw, và 3 lần
+      gọi liên tiếp cùng input cho kết quả JSON giống hệt nhau.
+      **File thay đổi**: `static/app.js` (thêm `computeCoachAnalysis`; `computeTeamComposition`
+      thêm tham số `availableNames` + bucket `locked`; `refreshRosterUi()` gọi qua
+      `computeCoachAnalysis` thay vì tự suy tay; `renderCoachRecommendation` thêm section hiển
+      thị `locked`), test mới `static/test-coach-recalculation.html`.
+      **Test mới**: `static/test-coach-recalculation.html` — 35 assertion, chia theo đúng 5
+      scenario yêu cầu + 2 mục bổ sung:
+        - *Scenario A* (Act 1, tất cả available): recommendation được sinh ra, MainDPS (Pyro,
+          duy nhất khớp Act 1) vào CORE, không ai bị `unavailable`/`locked`, đủ 5 CharacterScore.
+        - *Scenario B* (nhân vật giá trị cao Vigor 0): trừ Vigor MainDPS về 0 qua
+          `applyCombatEventVigor` thật (không sửa tay characterVigor) -> MainDPS bị loại khỏi
+          CORE dù là ứng viên duy nhất, không lẫn vào bucket nào khác ngoài `unavailable`, room
+          Act 1 đơn giản không được cover (không crash, không tạm dùng ai khác).
+        - *Scenario C* (đổi sang Act sau): `setCurrentAct` sang Act 2 -> actName + CORE đổi đúng
+          (Support1/Hydro thay MainDPS/Pyro); đổi tiếp sang Act 3 Boss -> FutureCarry (Cryo) vào
+          CORE, `futureBossValue` của họ về 0 (không còn Boss tương lai nào cần giữ).
+        - *Scenario D* (tiêu Vigor, không mutate state không liên quan): chạy trên RunState/roster
+          đã `Object.freeze()` không throw; `applyCombatEventVigor` chỉ đổi đúng Vigor 2 nhân vật
+          trong team, không đụng 3 nhân vật còn lại, không đụng `currentAct`/`availableCharacters`;
+          CharacterScore (không phụ thuộc Vigor) giữ nguyên trước/sau; recalculation phản ánh
+          Vigor mới ngay ở lần gọi kế tiếp.
+        - *Scenario E* (giữ nhân vật tương lai mạnh khi hợp lý): FutureCarry (Cryo, khan hiếm, cần
+          cho Act 3 Boss) được chấm KEEP, không bị ép vào team ở Act 1 dù roster đã đủ
+          SAFE_TO_SPEND lấp chỗ, nằm đúng trong `keptForFuture` chứ không phải `unused`, reason
+          string khớp đúng nhãn KEEP; khi đổi currentAct sang Act 3 (đang cần Cryo thật) thì họ
+          chuyển sang được xếp vào CORE.
+        - *Determinism*: gọi `computeCoachAnalysis` 3 lần liên tiếp cùng input -> JSON giống hệt;
+          gọi `setCurrentAct` nhưng bỏ kết quả (không gán lại `runState`) không làm lệch lần gọi
+          `computeCoachAnalysis` sau đó (xác nhận lại tính pure lần nữa).
+        - *Reason-string sync*: mọi entry KEEP/SAFE_TO_SPEND trong core/support/filler/
+          keptForFuture/unused có `reason` khớp đúng `decision` (không lẫn chữ "SAFE TO SPEND" vào
+          reason của 1 entry KEEP hoặc ngược lại); mọi entry `unavailable` có reason nhắc tới
+          Vigor; CharacterScore.reason (Task 14) vẫn khớp CharacterScore.decision sau khi chạy
+          qua `computeCoachAnalysis`.
+      **Chạy thật bằng jsdom (Node, script `app.js` inline) + `python -m http.server`**:
+      `test-coach-recalculation.html` **35/35 PASS**. Regression toàn bộ suite frontend cũ —
+      không sửa assertion nào đã có: `test-app.html` 12/12, `test-team-plan.html` 27/27,
+      `test-roster.html` 31/31, `test-character-score.html` 31/31, `test-team-composition.html`
+      36/36, `test-coach-recommendation.html` 20/20, `test-error-state.html` 11/11,
+      `test-run-state.html` 35/35, `test-current-act-vigor.html` 56/56. **Tổng frontend:
+      294/294 PASS.** `pytest tests/`: **55/55 pass** (Task 21 thuần frontend, không đụng
+      `app/*.py`).
+      **Giới hạn còn lại** (đúng phạm vi, để dành phase sau): (1) `availableCharacters` vẫn là
+      snapshot TĨNH lấy tại lúc tạo RunState (Task 19) — chưa có action nào để "mở khoá thêm nhân
+      vật giữa run" (đúng là 1 dạng Companion Event, cố tình ngoài phạm vi các phase này); do đó
+      gate `locked` chỉ áp dụng ở Act đầu tiên như đã ghi ở mục 2 ở trên, KHÔNG mô phỏng được việc
+      1 nhân vật "vừa unlock ở Act 3" — đây là giới hạn kiến trúc thật, không phải thiếu sót quên
+      làm; (2) roster đổi (thêm/xoá nhân vật) giữa run vẫn không tự đồng bộ vào
+      `characterVigor`/`availableCharacters` (như Task 20 đã ghi) — `computeCoachAnalysis` chỉ kế
+      thừa fallback sẵn có (`getCharacterVigor` mặc định, `availableNames` không có tên = coi như
+      chưa unlock ở Act 1) chứ không chủ động migrate; (3) `currentAct` vẫn không validate so với
+      số Act thật đã fetch (giới hạn Task 20 chưa giải quyết); (4) CORE pass vẫn là thuật toán
+      tham lam cũ (Task 17) — `computeCoachAnalysis` chỉ gom lại pipeline gọi nó, không đổi cách
+      nó chọn.
+
+- [x] **Task 22 (Phase 2.4) — Integration and QA**. Thuần QA/integration, KHÔNG feature mới
+      (không event history, không boon, không simulation, không what-if, không AI/LLM, không
+      full Encounter model, không scraping mới, không đổi backend). Kết quả: **KHÔNG có bug nào
+      cần sửa** — toàn bộ hành vi RunState/Vigor/currentAct (Task 19-21) đã đúng, không file nào
+      bị thay đổi trong phase này.
+      **1. Toàn bộ test suite chạy lại (không phải chỉ tin theo log cũ)**: dựng lại runner jsdom +
+      `python -m http.server` (không sẵn có trong repo, dựng riêng ở `/home/claude/testrunner/`
+      cho phiên làm việc này) để chạy thật từng `static/test-*.html` headless — kết quả khớp
+      100% với baseline đã ghi ở Task 21: **294/294 PASS** (test-app 12, test-character-score 31,
+      test-coach-recalculation 35, test-coach-recommendation 20, test-current-act-vigor 56,
+      test-error-state 11, test-roster 31, test-run-state 35, test-team-composition 36,
+      test-team-plan 27). `uv run pytest`: **55/55 PASS** (2 warning không liên quan: SyntaxWarning
+      `\d` có sẵn từ trước trong `vi_localize.py` docstring, StarletteDeprecationWarning
+      httpx/TestClient — cả 2 pre-existing, không phải regression của Phase 2).
+      **2. Build/type-check/lint**: repo không có cấu hình ruff/mypy/eslint/flake8/black nào (kiểm
+      tra `pyproject.toml`, `.github/workflows/tests.yml`, không thấy) — CI hiện tại chỉ chạy
+      `pytest`. Không có bước "build" riêng (static file, không bundler). Coi `pytest` + toàn bộ
+      `static/test-*.html` là 2 bước kiểm tra thật sự tồn tại trong repo.
+      **3. Backward compatibility với dữ liệu roster Phase 1**: verify bằng tích hợp DOM thật (không
+      chỉ đọc code) — seed `localStorage` với 1 roster kiểu Phase 1 cũ (thiếu hẳn field `power`,
+      không có key `gtc_run_state_v1`), load `static/index.html` + `app.js` thật qua jsdom, xác
+      nhận: roster 2 member vẫn còn nguyên sau startup, `migrateRosterMember` gán `power` hợp lệ
+      (1-5) vào bộ nhớ đúng như Task 13 đã làm (roster trên đĩa CHƯA bị ghi đè cho tới lần save kế
+      tiếp — đúng chủ ý "lazy migration", không phải bug), RunState tự tạo mới (`currentAct=0`,
+      `characterVigor` = 2 cho cả 2 member, `availableCharacters` = cả roster vì không ai gắn cờ
+      `starting`) mà KHÔNG đụng gì tới roster đã lưu.
+      **4-11 — verify qua cùng 1 test tích hợp DOM thật** (không phải chỉ gọi hàm pure từ fixture
+      như các file test có sẵn, mà dựng `static/index.html` thật, bắn `change`/`click` event thật
+      vào `#run-state-act-select` + nút "Ghi nhận Combat Event", đọc lại `localStorage` sau mỗi
+      thao tác): RunState persist đúng qua `gtc_run_state_v1` (round-trip qua reload thật); đổi
+      Act qua `<select>` thật → `currentAct` ghi vào localStorage đúng, Coach recalculation đổi
+      tiêu đề Act + đổi CORE member đúng (MainDPS/Pyro ở Act 1 → Support1/Hydro ở Act 3 Boss);
+      bấm nút "Ghi nhận Combat Event" thật → Vigor trừ đúng 1, không âm; trừ Vigor về 0 qua
+      `applyCombatEventVigor` lặp lại → nhân vật bị loại khỏi CORE/SUPPORT/FILLER, xuất hiện đúng
+      dưới mục "Hết Vigor — không thể dùng trong run này nữa" với reason string khớp; toàn bộ 18
+      assertion tích hợp DOM đều PASS. Kết hợp với 35 assertion sẵn có của
+      `test-coach-recalculation.html` (Scenario A-E + Determinism + Reason-string sync, đã chạy
+      lại thật ở mục 1) — hai lớp test này cùng phủ đủ yêu cầu 4-11 của task.
+      **12. Rà soát stale/static assumption cụ thể** (đọc lại toàn bộ `static/app.js`, không chỉ
+      tin theo comment cũ): `CURRENT_ACT_INDEX` (hằng số cũ) đã bị xoá hoàn toàn khỏi file — chỉ
+      còn `DEFAULT_CURRENT_ACT_INDEX` như một default-parameter có tài liệu rõ (dùng khi không có
+      RunState, ví dụ test fixture cũ), không phải hardcode ẩn. Không có "Act 1" hardcode nào
+      trong logic chọn Act hiện tại — mọi nơi dùng `currentActIndex === 0` (chỉ số, lấy từ
+      `runState.currentAct`), các chuỗi "Act 1" còn lại chỉ là text UI/comment hoặc
+      `BOSS_ACT_NAMES` (data tên Act Boss thật, không liên quan currentAct). `computeCoachAnalysis`
+      xác nhận là điểm gọi DUY NHẤT trong production suy ra `currentActIndex`/`vigorByName`/
+      `availableNames` từ RunState rồi gọi `computeRosterScores`/`computeTeamComposition` — không
+      có nơi nào khác tự suy tay 3 tham số này (không có "duplicated run-state source" nào).
+      **Phát hiện đáng ghi chú (KHÔNG phải bug, KHÔNG sửa vì ngoài phạm vi)**: `computeTeamPlan`
+      (season-wide simulation, Task 9.7-9.12, cố tình KHÔNG bị đụng ở Phase 2 theo đúng yêu cầu)
+      vẫn tự hardcode Vigor riêng — `new Map(roster.map((m) => [m.name, 2]))` — độc lập hoàn toàn
+      với `RUN_STATE_DEFAULT_VIGOR` (cũng = 2) của RunState. Đây là 2 hằng số Vigor=2 tách biệt,
+      từng được Task 19 ghi lại là cố ý ("tái dùng đúng số Vigor `computeTeamPlan` đã hardcode,
+      không bịa số mới") — nếu sau này số Vigor mặc định của trò chơi đổi, cần sửa CẢ HAI chỗ,
+      không tự động đồng bộ. Ghi lại ở đây để phase sau không hiểu nhầm là bug mới.
+      **File thay đổi trong Task 22**: chỉ `PROJECT_MEMORY.md` (mục này). Không file code nào
+      (`app/*.py`, `static/app.js`, `tests/*.py`, `static/test-*.html`) bị sửa — QA xác nhận
+      pipeline Phase 2.1-2.3 đã đúng ngay từ đầu.
+      **Giới hạn/lưu ý còn lại phát hiện thêm ở Task 22 (không thuộc phạm vi sửa)**: repo hiện có
+      vài file gốc (`app.js`, `index.html`, `style.css`, `test-roster.html` ở thư mục gốc, KHÔNG
+      nằm trong `static/`) là bản CŨ, chưa từng được `git add`/commit (untracked), thiếu toàn bộ
+      code Task 14 trở đi (không có CharacterScore/RunState/Coach) — không được `app/main.py` phục
+      vụ (app thật chỉ mount `static/`), nên không ảnh hưởng hành vi app đang chạy, nhưng là rác
+      còn sót lại từ trước khi tách `static/` (Task 8). Không tự xoá theo đúng quy tắc `CLAUDE.md`
+      ("không tự đánh dấu cleanup/xoá file cũ mà không xác nhận trước") — cần user xác nhận nếu
+      muốn dọn. Ngoài ra, phần lớn `Phase 2.1-2.3` (kể cả `static/app.js`, `static/index.html`,
+      `static/style.css`, các file `tests/*.py`, `app/*.py`) hiện vẫn ở dạng **chưa commit** (commit
+      gần nhất chạm `static/app.js` là Task 9.9-9.12 hôm 2026-08-07) — không tự `git commit` theo
+      đúng `CLAUDE.md`, để nguyên cho user tự review diff.
+
 - Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (32 test) đều pass offline.
   Lưu ý dài hạn: `theater_collector.py` parse wikitext seasonal — mùa sau wiki có thể đổi cấu
   trúc `{{Domain Enemies}}` và làm gãy parser; khi đó cần re-test thủ công Task 2 + curl thật

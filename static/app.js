@@ -2136,6 +2136,67 @@ function refreshRosterUi() {
   renderRoster(listEl, roster);
   const plan = computeTeamPlan(lastActs, roster);
   renderTeamPlan(planEl, plan, roster);
+
+  // Phase 2.3: ONE recalculation from the current RunState — see
+  // computeCoachAnalysis's module comment for the full RunState -> Coach
+  // analysis -> CharacterScore -> KEEP/SAFE_TO_SPEND -> Team composition ->
+  // recommendation flow this replaces (previously this function derived
+  // currentActIndex/vigorByName by hand and called computeTeamComposition
+  // directly). `runState` may be `null` (page not wired to a real RunState
+  // yet) — computeCoachAnalysis already handles that the same way the old
+  // inline fallback here did.
+  const analysis = computeCoachAnalysis(runState, roster, lastActs);
+  const { plannableActs, composition, currentActIndex } = analysis;
+
+  // Phase 2.5: computeCoachAnalysis already recovered an out-of-range
+  // currentAct (recoverCurrentAct) for THIS render — but that recovery is
+  // pure/in-memory only. Persist it now so the bad pointer doesn't keep
+  // coming back on every future load. A valid in-range currentAct is NEVER
+  // touched (currentActIndex === runState.currentAct in that case, so this
+  // is a no-op).
+  if (runState && currentActIndex !== runState.currentAct) {
+    runState = { ...runState, currentAct: currentActIndex };
+    saveRunStateToStorage(runState);
+  }
+
+  // Task 16: coach recommendation (CORE/SUPPORT/FILLER + KEEP/SAFE TO
+  // SPEND for the current Act) — separate container, optional element so
+  // pages without it (test-app.html, test-team-plan.html, ...) stay inert.
+  const coachEl = document.getElementById("coach-recommendation");
+  if (coachEl) {
+    renderCoachRecommendation(coachEl, composition, roster);
+  }
+
+  // Phase 2.2: RunState panel (current Act selector, per-character Vigor,
+  // "record Combat Event" action) — same optional-element convention as
+  // coachEl above, and only rendered once a RunState actually exists.
+  const runStateEl = document.getElementById("run-state-panel");
+  if (runStateEl && runState) {
+    const teamNames = [...composition.core, ...composition.support, ...composition.filler].map((m) => m.name);
+    renderRunStatePanel(
+      runStateEl,
+      runState,
+      plannableActs,
+      teamNames,
+      (newActIndex) => {
+        runState = setCurrentAct(runState, newActIndex);
+        saveRunStateToStorage(runState);
+        refreshRosterUi();
+      },
+      (fieldedTeamNames) => {
+        runState = applyCombatEventVigor(runState, fieldedTeamNames);
+        saveRunStateToStorage(runState);
+        refreshRosterUi();
+      },
+      () => {
+        // Phase 2.5: New Run. startNewRun already persists — this callback
+        // only has to swap the in-memory pointer and re-render. Does not
+        // touch `roster`/`gtc_roster_v1` in any way.
+        runState = startNewRun(roster);
+        refreshRosterUi();
+      }
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------

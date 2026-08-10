@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2.5 — Run lifecycle safety (New Run action, stale currentAct recovery)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Phase 2.5 — Run lifecycle safety: "New Run" action + stale/out-of-range currentAct recovery</h1>
+  <div id="results"></div>
+
+  <!-- app.js as a classic script exposes startNewRun/recoverCurrentAct/
+       computeCoachAnalysis/createInitialRunState/saveRunStateToStorage/
+       loadOrInitRunState/renderRunStatePanel at top-level scope. This page
+       has no #btn-refresh, so the DOM auto-wire block at the bottom of
+       app.js stays inert here — same convention as every other
+       test-*.html in this project. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    /** Same fixture helper shape as test-coach-recalculation.html's act(). */
+    function act(name, advantage, battleNames = ["B0"]) {
+      return {
+        act_name: name,
+        battles: battleNames.map((battle_name) => ({
+          battle_name,
+          variants: [{ variant_index: 1, advantage }],
+        })),
+      };
+    }
+
+    // Namespaced key precaution — same as test-run-state.html — so this
+    // page never touches a real saved run/roster if opened alongside the
+    // real app on the same origin.
+    const RUN_KEY = "gtc_run_state_v1";
+    const ROSTER_KEY = "gtc_roster_v1";
+
+    function withRealKeysBackedUp(fn) {
+      const runBackup = window.localStorage.getItem(RUN_KEY);
+      const rosterBackup = window.localStorage.getItem(ROSTER_KEY);
+      try {
+        window.localStorage.removeItem(RUN_KEY);
+        window.localStorage.removeItem(ROSTER_KEY);
+        fn();
+      } finally {
+        if (runBackup === null) window.localStorage.removeItem(RUN_KEY);
+        else window.localStorage.setItem(RUN_KEY, runBackup);
+        if (rosterBackup === null) window.localStorage.removeItem(ROSTER_KEY);
+        else window.localStorage.setItem(ROSTER_KEY, rosterBackup);
+      }
+    }
+
+    // =========================================================================
+    // Part A — "New Run" (startNewRun)
+    // =========================================================================
+
+    // ---- A1/A2/A4. New Run creates fresh Vigor for every current roster
+    //      character, resets currentAct to 0, and persists correctly ----
+    withRealKeysBackedUp(() => {
+      const roster = [
+        { name: "A", element: "Pyro", starting: true, power: 4 },
+        { name: "B", element: "Hydro", starting: true, power: 3 },
+        { name: "C", element: "Electro", starting: false, power: 2 },
+      ];
+
+      // Simulate an existing, well-worn run: Act pushed forward, Vigor spent.
+      let runState = createInitialRunState(roster);
+      runState = setCurrentAct(runState, 2);
+      runState = applyCombatEventVigor(runState, ["A", "B"]);
+      runState = applyCombatEventVigor(runState, ["A", "B"]);
+      saveRunStateToStorage(runState);
+      report(
+        "Setup: run cũ có currentAct=2 và Vigor đã bị trừ (A/B về 0)",
+        runState.currentAct === 2 && runState.characterVigor.A === 0 && runState.characterVigor.B === 0,
+        JSON.stringify(runState)
+      );
+
+      const fresh = startNewRun(roster);
+
+      report(
+        "A1. New Run: Vigor mới cho MỌI nhân vật trong roster hiện tại = RUN_STATE_DEFAULT_VIGOR",
+        fresh.characterVigor.A === RUN_STATE_DEFAULT_VIGOR &&
+          fresh.characterVigor.B === RUN_STATE_DEFAULT_VIGOR &&
+          fresh.characterVigor.C === RUN_STATE_DEFAULT_VIGOR &&
+          Object.keys(fresh.characterVigor).length === 3,
+        JSON.stringify(fresh.characterVigor)
+      );
+      report("A2. New Run: currentAct được đặt lại về 0", fresh.currentAct === 0);
+      report(
+        "A4. New Run: kết quả trả về được PERSIST vào đúng key gtc_run_state_v1",
+        (() => {
+          const raw = window.localStorage.getItem(RUN_KEY);
+          if (!raw) return false;
+          const parsed = JSON.parse(raw);
+          return parsed.currentAct === 0 && parsed.characterVigor.A === RUN_STATE_DEFAULT_VIGOR;
+        })()
+      );
+
+      // ---- A5. Reload after New Run loads the fresh RunState (not the old
+      //      worn-in one, and not a re-created-from-scratch third state) ----
+      const reloaded = loadOrInitRunState(roster);
+      report(
+        "A5. Sau New Run, loadOrInitRunState() (mô phỏng reload trang) đọc lại ĐÚNG RunState mới vừa tạo",
+        JSON.stringify(reloaded) === JSON.stringify(fresh),
+        JSON.stringify(reloaded)
+      );
+    });
+
+    // ---- A3. New Run does not modify the permanent roster ----
+    withRealKeysBackedUp(() => {
+      const fixedRosterJson = JSON.stringify([
+        { name: "Roster thật", element: "Dendro", reserve: true, starting: true, power: 5 },
+        { name: "Ai đó khác", element: "Cryo", reserve: false, starting: false, power: 2 },
+      ]);
+      window.localStorage.setItem(ROSTER_KEY, fixedRosterJson);
+      const roster = JSON.parse(fixedRosterJson);
+
+      // Exercise the New Run flow (including a prior worn-in run) — none of
+      // it should touch gtc_roster_v1, and the roster ARRAY/objects passed
+      // in should not be mutated either (power/element/starting/etc, and
+      // "power" specifically — the field New Run's Vigor logic must never
+      // confuse with Vigor).
+      let runState = createInitialRunState(roster);
+      runState = setCurrentAct(runState, 1);
+      saveRunStateToStorage(runState);
+      const before = JSON.parse(JSON.stringify(roster));
+
+      startNewRun(roster);
+
+      report(
+        "A3a. New Run: gtc_roster_v1 trong localStorage KHÔNG hề bị đổi",
+        window.localStorage.getItem(ROSTER_KEY) === fixedRosterJson
+      );
+      report(
+        "A3b. New Run: object roster truyền vào (power, element, starting, reserve của từng người) không bị mutate",
+        JSON.stringify(roster) === JSON.stringify(before),
+        JSON.stringify(roster)
+      );
+      const rosterStillLoads = loadRosterFromStorage();
+      report(
+        "A3c. loadRosterFromStorage() vẫn đọc đúng roster thật (2 người, đúng power) sau khi New Run đã chạy",
+        rosterStillLoads.length === 2 &&
+          rosterStillLoads[0].name === "Roster thật" &&
+          rosterStillLoads[0].power === 5 &&
+          rosterStillLoads[1].power === 2,
+        JSON.stringify(rosterStillLoads)
+      );
+    });
+
+    // ---- Sanity: New Run does NOT happen automatically just from a
+    //      "reload" (loadOrInitRunState reuses a valid saved RunState
+    //      as-is; only startNewRun ever replaces a valid one) ----
+    withRealKeysBackedUp(() => {
+      const roster = [{ name: "A", element: "Pyro", starting: true, power: 4 }];
+      let runState = createInitialRunState(roster);
+      runState = setCurrentAct(runState, 1);
+      runState = applyCombatEventVigor(runState, ["A"]);
+      saveRunStateToStorage(runState);
+
+      const reloadedWithoutNewRun = loadOrInitRunState(roster);
+      report(
+        "Sanity: 'reload' (loadOrInitRunState) KHÔNG tự ý reset RunState — currentAct/Vigor giữ nguyên như trước reload",
+        reloadedWithoutNewRun.currentAct === 1 && reloadedWithoutNewRun.characterVigor.A === RUN_STATE_DEFAULT_VIGOR - 1,
+        JSON.stringify(reloadedWithoutNewRun)
+      );
+    });
+
+    // =========================================================================
+    // Part B — recoverCurrentAct / computeCoachAnalysis: stale currentAct
+    // =========================================================================
+
+    // ---- B6. Out-of-range currentAct is recovered when real Acts are
+    //      available (clamped to the LAST valid Act, per spec) ----
+    {
+      report(
+        "B6a. recoverCurrentAct: currentAct vượt quá số Act khả dụng -> clamp về Act cuối cùng hợp lệ",
+        recoverCurrentAct(7, 3) === 2
+      );
+      report(
+        "B6b. recoverCurrentAct: currentAct âm (dữ liệu hỏng, phòng thủ) -> cũng được clamp về Act cuối cùng",
+        recoverCurrentAct(-1, 3) === 2
+      );
+
+      // End-to-end through computeCoachAnalysis: a RunState persisted while
+      // the season had more Acts, now loaded against a SHORTER season.
+      const roster = [
+        { name: "MainDPS", element: "Pyro", power: 5, starting: true },
+        { name: "Support1", element: "Hydro", power: 4, starting: true },
+      ];
+      const acts = [act("Act 1", "Pyro"), act("Act 2", "Hydro")]; // only 2 plannable Acts now
+      let runState = createInitialRunState(roster);
+      runState = { ...runState, currentAct: 5 }; // stale: season shrank/rolled over
+      const analysis = computeCoachAnalysis(runState, roster, acts);
+      report(
+        "B6c. computeCoachAnalysis: currentAct=5 nhưng chỉ có 2 plannable Act -> currentActIndex dùng để tính toán được phục hồi về Act cuối (index 1)",
+        analysis.currentActIndex === 1,
+        `currentActIndex=${analysis.currentActIndex}`
+      );
+      report(
+        "B6d. computeCoachAnalysis KHÔNG mutate runState gốc khi phục hồi (vẫn thuần/pure — việc persist là trách nhiệm của caller)",
+        runState.currentAct === 5
+      );
+    }
+
+    // ---- B7. In-range currentAct is preserved (never "corrected" away) ----
+    {
+      report("B7a. recoverCurrentAct: currentAct đang hợp lệ (trong khoảng) -> trả về y nguyên", recoverCurrentAct(1, 3) === 1);
+      report(
+        "B7b. recoverCurrentAct: currentAct = 0 (Act đầu tiên) trong khoảng hợp lệ -> giữ nguyên, không bị coi là 'chưa có'",
+        recoverCurrentAct(0, 3) === 0
+      );
+      report(
+        "B7c. recoverCurrentAct: currentAct = index Act CUỐI (biên hợp lệ) -> giữ nguyên, không bị clamp nhầm",
+        recoverCurrentAct(2, 3) === 2
+      );
+
+      const roster = [{ name: "MainDPS", element: "Pyro", power: 5, starting: true }];
+      const acts = [act("Act 1", "Pyro"), act("Act 2", "Hydro"), act("Act 3", "Cryo")];
+      let runState = createInitialRunState(roster);
+      runState = { ...runState, currentAct: 1 }; // valid, mid-season
+      const analysis = computeCoachAnalysis(runState, roster, acts);
+      report(
+        "B7d. computeCoachAnalysis: currentAct=1 hợp lệ với 3 plannable Act -> KHÔNG bị 'sửa lại', currentActIndex vẫn = 1",
+        analysis.currentActIndex === 1
+      );
+    }
+
+    // ---- B8. Empty/no-Act data does not crash ----
+    {
+      let threw = false;
+      let result;
+      try {
+        result = recoverCurrentAct(5, 0);
+      } catch (_) {
+        threw = true;
+      }
+      report(
+        "B8a. recoverCurrentAct: 0 plannable Act -> trả về currentAct y nguyên (không có gì hợp lệ để clamp về), không throw",
+        !threw && result === 5
+      );
+
+      const roster = [{ name: "A", element: "Pyro", power: 3, starting: true }];
+      let runState = createInitialRunState(roster);
+      runState = { ...runState, currentAct: 9 };
+      let threw2 = false;
+      let analysis2;
+      try {
+        analysis2 = computeCoachAnalysis(runState, roster, []); // no Acts at all this season
+      } catch (_) {
+        threw2 = true;
+      }
+      report(
+        "B8b. computeCoachAnalysis với acts=[] (season rỗng/chưa có dữ liệu) -> không throw, giữ hành vi empty-state cũ",
+        !threw2 && analysis2 && analysis2.plannableActs.length === 0 && analysis2.currentActIndex === 9,
+        threw2 ? "threw" : JSON.stringify(analysis2 && analysis2.currentActIndex)
+      );
+      report(
+        "B8c. composition trong trường hợp season rỗng vẫn là object hợp lệ (không crash renderer downstream)",
+        analysis2 && Array.isArray(analysis2.composition.core)
+      );
+    }
+
+    // ---- B-persist. refreshRosterUi's persistence contract, exercised
+    //      directly: a stale currentAct must actually get written back to
+    //      localStorage the next time it's evaluated (so it doesn't remain
+    //      broken forever), while a valid one must NOT trigger a write. ----
+    withRealKeysBackedUp(() => {
+      const roster = [{ name: "A", element: "Pyro", power: 3, starting: true }];
+      const acts = [act("Act 1", "Pyro"), act("Act 2", "Hydro")];
+
+      // Stale case.
+      let runState = createInitialRunState(roster);
+      runState = { ...runState, currentAct: 99 };
+      saveRunStateToStorage(runState);
+      let analysis = computeCoachAnalysis(runState, roster, acts);
+      if (runState && analysis.currentActIndex !== runState.currentAct) {
+        runState = { ...runState, currentAct: analysis.currentActIndex };
+        saveRunStateToStorage(runState);
+      }
+      const persistedAfterStale = JSON.parse(window.localStorage.getItem(RUN_KEY));
+      report(
+        "B-persist-a. currentAct=99 (stale, 2 Act khả dụng) -> sau khi 'render' 1 lần, giá trị ĐÃ SỬA (1) được ghi lại vào localStorage",
+        persistedAfterStale.currentAct === 1,
+        JSON.stringify(persistedAfterStale)
+      );
+
+      // Valid case — must NOT be rewritten/touched.
+      let runState2 = createInitialRunState(roster);
+      runState2 = { ...runState2, currentAct: 1 };
+      saveRunStateToStorage(runState2);
+      const rawBefore = window.localStorage.getItem(RUN_KEY);
+      const analysis2 = computeCoachAnalysis(runState2, roster, acts);
+      if (runState2 && analysis2.currentActIndex !== runState2.currentAct) {
+        runState2 = { ...runState2, currentAct: analysis2.currentActIndex };
+        saveRunStateToStorage(runState2);
+      }
+      const rawAfter = window.localStorage.getItem(RUN_KEY);
+      report(
+        "B-persist-b. currentAct=1 (hợp lệ, trong khoảng) -> KHÔNG bị ghi đè/sửa lại, localStorage y nguyên",
+        rawBefore === rawAfter
+      );
+    });
+
+    // =========================================================================
+    // Part C — renderRunStatePanel: New Run button (DOM wiring smoke test)
+    // =========================================================================
+    {
+      const roster = [
+        { name: "A", element: "Pyro", starting: true, power: 4 },
+        { name: "B", element: "Hydro", starting: true, power: 3 },
+      ];
+      const rs = createInitialRunState(roster);
+      const acts = [act("Act 1", "Hydro"), act("Act 2", "Pyro characters have an advantage")];
+      const plannableActs = getPlannableActs(acts);
+
+      const container = document.createElement("div");
+      let newRunCalled = false;
+      let confirmMessageSeen = null;
+      const realConfirm = window.confirm;
+      window.confirm = (msg) => {
+        confirmMessageSeen = msg;
+        return true; // user confirms
+      };
+      renderRunStatePanel(
+        container,
+        rs,
+        plannableActs,
+        ["A"],
+        () => {},
+        () => {},
+        () => {
+          newRunCalled = true;
+        }
+      );
+
+      const buttons = [...container.querySelectorAll("button")];
+      report(
+        "C1. renderRunStatePanel: có đúng 2 button (Combat Event + New Run) khi onNewRun được truyền vào",
+        buttons.length === 2,
+        `count=${buttons.length}`
+      );
+      report(
+        "C2. renderRunStatePanel: button 'ĐẦU TIÊN' trong DOM vẫn là Combat Event (không đổi vị trí) — giữ tương thích với test Phase 2.2 cũ",
+        buttons[0] && buttons[0].className.includes("combat-event")
+      );
+      const newRunBtn = buttons[1];
+      report(
+        "C3. renderRunStatePanel: nút thứ 2 là 'Bắt đầu Run mới'",
+        newRunBtn && newRunBtn.textContent.includes("Bắt đầu Run mới")
+      );
+
+      newRunBtn.dispatchEvent(new window.Event("click"));
+      report("C4. Bấm 'Bắt đầu Run mới' -> hỏi xác nhận qua window.confirm trước khi làm gì", typeof confirmMessageSeen === "string" && confirmMessageSeen.length > 0);
+      report("C5. Xác nhận (confirm = true) -> gọi đúng callback onNewRun", newRunCalled === true);
+
+      // Declining the confirmation must NOT call onNewRun.
+      let newRunCalledAgain = false;
+      window.confirm = () => false;
+      const container2 = document.createElement("div");
+      renderRunStatePanel(container2, rs, plannableActs, ["A"], () => {}, () => {}, () => (newRunCalledAgain = true));
+      container2.querySelectorAll("button")[1].dispatchEvent(new window.Event("click"));
+      report("C6. Huỷ xác nhận (confirm = false) -> KHÔNG gọi onNewRun, không có gì bị reset", newRunCalledAgain === false);
+
+      window.confirm = realConfirm;
+
+      // Backward-compat: onNewRun omitted entirely (old call signature,
+      // e.g. an older test page) must still render fine and not throw.
+      let threw = false;
+      const container3 = document.createElement("div");
+      try {
+        renderRunStatePanel(container3, rs, plannableActs, ["A"], () => {}, () => {});
+      } catch (_) {
+        threw = true;
+      }
+      report(
+        "C7. renderRunStatePanel gọi kiểu CŨ (không truyền onNewRun) vẫn không throw, vẫn render nút New Run (chỉ là chưa gắn callback)",
+        !threw && container3.querySelectorAll("button").length === 2
+      );
+    }
+
+    const allPass = resultsEl.querySelectorAll(".fail").length === 0;
+    const summary = document.createElement("h2");
+    summary.textContent = allPass ? "✅ TẤT CẢ PASS" : "❌ CÓ TEST FAIL";
+    summary.style.color = allPass ? "#0a7a2f" : "#b00020";
+    resultsEl.prepend(summary);
+    window.__testsDone = true;
+  </script>
+</body>
+</html>
