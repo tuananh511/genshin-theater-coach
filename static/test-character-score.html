@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Task 14 (Phase 1) — test CharacterScore (power/current/future-boss/opportunity-cost)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Task 14 (Phase 1) — Test CharacterScore (fixture cố định, không gọi API/localStorage thật)</h1>
+  <div id="results"></div>
+
+  <!-- app.js as a classic script exposes computeCharacterScore/
+       computeFutureBossValue/computeOpportunityCost/decideCharacterScore
+       etc. at top-level scope. This page never has #btn-refresh, so the
+       DOM auto-wire block at the bottom of app.js stays inert here — same
+       convention as test-app.html/test-team-plan.html/test-roster.html. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    /** Same fixture helper shape as test-team-plan.html's act(). */
+    function act(name, advantage, battleNames = ["B0"]) {
+      return {
+        act_name: name,
+        battles: battleNames.map((battle_name) => ({
+          battle_name,
+          variants: [{ variant_index: 1, advantage }],
+        })),
+      };
+    }
+
+    // =========================================================================
+    // 1) High-value character gets KEPT: high power + a future Boss needs them,
+    //    and no one else in the roster covers that need (also exercises the
+    //    "high opportunity cost" path since it's the only Pyro).
+    // =========================================================================
+    {
+      const acts = [act("Act 1", "Hydro"), act("Act 3", "Pyro characters have an advantage")]; // Act 3 = Boss
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5 },
+        { name: "Filler", element: "Hydro", power: 2 },
+      ];
+      const s = computeCharacterScore(roster[0], roster, acts);
+      report("High power + scarce future Boss need -> KEEP", s.decision === "KEEP", JSON.stringify(s));
+      report(
+        "Reason matches a defined KEEP reason (high-power or opportunity-cost branch)",
+        s.reason === "High power + strong future Boss value." ||
+          s.reason === "High opportunity cost: preserve for a future Boss.",
+        s.reason
+      );
+      report("futureBossValue > 0 (Act 3 is Boss, Pyro matches)", s.futureBossValue > 0, s.futureBossValue);
+    }
+
+    // =========================================================================
+    // 2) Low-value character is SAFE TO SPEND: low power, no future Boss need,
+    //    current Act is not a Boss Act ("low threat").
+    // =========================================================================
+    {
+      const acts = [act("Act 1", "Hydro"), act("Act 3", "Pyro characters have an advantage")];
+      const roster = [
+        { name: "Trial", element: "Hydro", power: 1 },
+        { name: "Carry", element: "Pyro", power: 5 },
+      ];
+      const s = computeCharacterScore(roster[0], roster, acts);
+      report("Low power + no future Boss need + current Act not Boss -> SAFE_TO_SPEND", s.decision === "SAFE_TO_SPEND", JSON.stringify(s));
+      report(
+        "Reason is exactly the documented low-value reason string",
+        s.reason === "Low power + low future value + current Act is low threat.",
+        s.reason
+      );
+      report("futureBossValue === 0 (no Boss Act wants Hydro here)", s.futureBossValue === 0, s.futureBossValue);
+    }
+
+    // =========================================================================
+    // 3) Future Boss value alone changes the decision: same character/power/
+    //    roster, only difference is whether a later Boss Act needs their
+    //    element.
+    // =========================================================================
+    {
+      const roster = [
+        { name: "Mid", element: "Cryo", power: 3 },
+        { name: "Other", element: "Cryo", power: 3 },
+        { name: "Other2", element: "Cryo", power: 3 },
+        { name: "Other3", element: "Cryo", power: 3 },
+      ];
+      const actsNoFutureNeed = [act("Act 1", "Hydro"), act("Act 3", "Pyro characters have an advantage")];
+      const actsWithFutureNeed = [act("Act 1", "Hydro"), act("Act 6", "Cryo characters have an advantage")]; // Act 6 = Boss
+
+      const without = computeCharacterScore(roster[0], roster, actsNoFutureNeed);
+      const withNeed = computeCharacterScore(roster[0], roster, actsWithFutureNeed);
+
+      report("No future Boss need for this element -> SAFE_TO_SPEND", without.decision === "SAFE_TO_SPEND", without.reason);
+      report("Adding a future Boss need for this element -> KEEP", withNeed.decision === "KEEP", withNeed.reason);
+      report(
+        "Only futureBossValue changed between the two scenarios (same power/current)",
+        without.power === withNeed.power && without.futureBossValue === 0 && withNeed.futureBossValue > 0,
+        `without=${without.futureBossValue} withNeed=${withNeed.futureBossValue}`
+      );
+    }
+
+    // =========================================================================
+    // 4) Opportunity cost alone changes the decision: same future Boss need,
+    //    only the number of roster alternatives that could also cover it
+    //    differs (scarce -> KEEP, redundant -> not the opportunity-cost path).
+    // =========================================================================
+    {
+      const acts = [act("Act 1", "Hydro"), act("Act 6", "Electro characters have an advantage")]; // Act 6 = Boss
+      const scarceRoster = [{ name: "Solo", element: "Electro", power: 2 }];
+      const redundantRoster = [
+        { name: "Solo", element: "Electro", power: 2 },
+        { name: "Alt1", element: "Electro", power: 2 },
+        { name: "Alt2", element: "Electro", power: 2 },
+        { name: "Alt3", element: "Electro", power: 2 },
+      ];
+
+      const scarce = computeCharacterScore(scarceRoster[0], scarceRoster, acts);
+      const redundant = computeCharacterScore(redundantRoster[0], redundantRoster, acts);
+
+      report(
+        "Sole coverer of a future Boss need -> high opportunity cost -> KEEP with the opportunity-cost reason",
+        scarce.decision === "KEEP" && scarce.reason === "High opportunity cost: preserve for a future Boss.",
+        JSON.stringify(scarce)
+      );
+      report(
+        "Same need but 4 equally-capable roster members -> opportunity cost below the scarce threshold",
+        redundant.opportunityCost < OPPORTUNITY_COST_HIGH,
+        redundant.opportunityCost
+      );
+      report(
+        "Redundant case still KEEPs (futureBossValue > 0) but via a different reason than the scarce case",
+        redundant.decision === "KEEP" && redundant.reason !== scarce.reason,
+        redundant.reason
+      );
+      report(
+        "Opportunity cost itself is strictly higher when scarce (1 coverer) than when redundant (4 coverers)",
+        scarce.opportunityCost > redundant.opportunityCost,
+        `scarce=${scarce.opportunityCost} redundant=${redundant.opportunityCost}`
+      );
+    }
+
+    // =========================================================================
+    // 5) Deterministic reason output: same inputs -> same output, every time,
+    //    and every character in a batch gets its own well-formed reason.
+    // =========================================================================
+    {
+      const acts = [act("Act 1", "Hydro"), act("Act 3", "Pyro characters have an advantage")];
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5 },
+        { name: "Trial", element: "Hydro", power: 1 },
+      ];
+      const a = computeCharacterScore(roster[0], roster, acts);
+      const b = computeCharacterScore(roster[0], roster, acts);
+      report("Same inputs -> identical decision on repeat calls", a.decision === b.decision, `${a.decision} vs ${b.decision}`);
+      report("Same inputs -> identical reason string on repeat calls", a.reason === b.reason, `"${a.reason}" vs "${b.reason}"`);
+
+      const scores = computeRosterScores(acts, roster);
+      report("computeRosterScores returns one entry per roster member", scores.length === roster.length, scores.length);
+      report(
+        "Every scored member has a non-empty string reason",
+        scores.every((s) => typeof s.reason === "string" && s.reason.length > 0),
+        JSON.stringify(scores.map((s) => s.reason))
+      );
+      report(
+        "Every scored member has a decision of exactly KEEP or SAFE_TO_SPEND",
+        scores.every((s) => s.decision === "KEEP" || s.decision === "SAFE_TO_SPEND"),
+        JSON.stringify(scores.map((s) => s.decision))
+      );
+    }
+
+    // =========================================================================
+    // 6) Edge cases
+    // =========================================================================
+    {
+      // 6a) Empty acts (no season data loaded yet) -> no crash, safe default.
+      const member = { name: "Solo", element: "Pyro", power: 4 };
+      const roster = [member];
+      const emptyActsResult = computeCharacterScore(member, roster, []);
+      report(
+        "Empty acts array -> no crash, futureBossValue/opportunityCost are 0",
+        emptyActsResult.futureBossValue === 0 && emptyActsResult.opportunityCost === 0,
+        JSON.stringify(emptyActsResult)
+      );
+      report(
+        "Empty acts array -> falls back to SAFE_TO_SPEND (nothing to preserve for)",
+        emptyActsResult.decision === "SAFE_TO_SPEND",
+        emptyActsResult.reason
+      );
+
+      // 6b) undefined acts -> same safe behaviour (getPlannableActs guards it).
+      const undefinedActsResult = computeCharacterScore(member, roster, undefined);
+      report("undefined acts -> no crash", undefinedActsResult.decision === "SAFE_TO_SPEND", undefinedActsResult.reason);
+
+      // 6c) Acts with no battles at all (only non-plannable acts) behave the
+      // same as an empty array — getPlannableActs must filter them out.
+      const noBattleActs = [{ act_name: "Act 1", battles: [] }];
+      const noBattleResult = computeCharacterScore(member, roster, noBattleActs);
+      report(
+        "Acts present but none have battles -> treated as no season data",
+        noBattleResult.futureBossValue === 0 && noBattleResult.currentRelevance.matches === false,
+        JSON.stringify(noBattleResult)
+      );
+
+      // 6d) Missing/invalid power on the roster member -> normalizes to
+      // POWER_DEFAULT instead of throwing or producing NaN in the score.
+      const badPowerMember = { name: "Glitch", element: "Pyro" }; // no `power` at all
+      const acts = [act("Act 1", "Hydro"), act("Act 3", "Pyro characters have an advantage")];
+      const badPowerResult = computeCharacterScore(badPowerMember, [badPowerMember], acts);
+      report(
+        "Missing power on member -> normalized to POWER_DEFAULT, not NaN",
+        badPowerResult.power === POWER_DEFAULT,
+        badPowerResult.power
+      );
+      report("Score is a finite number even with missing power", Number.isFinite(badPowerResult.score), badPowerResult.score);
+
+      // 6e) Character whose element matches nothing anywhere (current or
+      // future) -> SAFE_TO_SPEND, no crash, zero future value.
+      const noMatchMember = { name: "Offbeat", element: "Anemo", power: 3 };
+      const noMatchResult = computeCharacterScore(noMatchMember, [noMatchMember], acts);
+      report(
+        "Element matching nothing in the season -> SAFE_TO_SPEND, futureBossValue 0",
+        noMatchResult.decision === "SAFE_TO_SPEND" && noMatchResult.futureBossValue === 0,
+        JSON.stringify(noMatchResult)
+      );
+
+      // 6f) Current Act itself IS a Boss Act (weight should reflect that),
+      // but nothing future needs this character -> still SAFE_TO_SPEND
+      // (current need is real, but nothing to preserve Vigor for).
+      const currentIsBossActs = [act("Act 3", "Pyro characters have an advantage")]; // Act 3 = Boss, no later Boss act
+      const currentBossMember = { name: "NowHero", element: "Pyro", power: 5 };
+      const currentBossResult = computeCharacterScore(currentBossMember, [currentBossMember], currentIsBossActs);
+      report(
+        "Current Act is a Boss Act and matches, but no FUTURE Boss need -> SAFE_TO_SPEND",
+        currentBossResult.decision === "SAFE_TO_SPEND" && currentBossResult.currentRelevance.isBossAct === true,
+        JSON.stringify(currentBossResult)
+      );
+      report(
+        "currentRelevance weight uses the Boss x2 weighting when the current Act is a Boss Act",
+        currentBossResult.currentRelevance.weight === BOSS_VALUE_WEIGHT,
+        currentBossResult.currentRelevance.weight
+      );
+    }
+
+    // =========================================================================
+    // 7) computeFutureBossValue is independently testable (task requirement:
+    //    "MUST be a separate replaceable heuristic function/component").
+    // =========================================================================
+    {
+      const acts = [act("Act 1", "Hydro"), act("Act 3", "Pyro characters have an advantage"), act("Act 6", "Cryo characters have an advantage")];
+      const plannable = getPlannableActs(acts);
+      const pyroMember = { name: "P", element: "Pyro", power: 3 };
+      const cryoMember = { name: "C", element: "Cryo", power: 3 };
+      const hydroMember = { name: "H", element: "Hydro", power: 3 };
+
+      report(
+        "computeFutureBossValue: matches exactly 1 future Boss Act -> BOSS_VALUE_WEIGHT",
+        computeFutureBossValue(pyroMember, plannable) === BOSS_VALUE_WEIGHT,
+        computeFutureBossValue(pyroMember, plannable)
+      );
+      report(
+        "computeFutureBossValue: matches a Boss Act too (Act 6) -> also BOSS_VALUE_WEIGHT (only 1 Boss Act matches)",
+        computeFutureBossValue(cryoMember, plannable) === BOSS_VALUE_WEIGHT,
+        computeFutureBossValue(cryoMember, plannable)
+      );
+      report(
+        "computeFutureBossValue: no matching Boss Act at all -> 0",
+        computeFutureBossValue(hydroMember, plannable) === 0,
+        computeFutureBossValue(hydroMember, plannable)
+      );
+      report(
+        "computeFutureBossValue never counts the CURRENT act (Act 1, index 0) even if it were a Boss Act",
+        (() => {
+          const bossIsCurrent = getPlannableActs([act("Act 3", "Pyro characters have an advantage")]);
+          return computeFutureBossValue(pyroMember, bossIsCurrent) === 0;
+        })(),
+        "Act 3 as the only/current act must not count as 'future'"
+      );
+    }
+
+    window.__testsDone = true;
+  </script>
+</body>
+</html>

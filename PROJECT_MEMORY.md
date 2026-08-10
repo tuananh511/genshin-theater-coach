@@ -465,6 +465,42 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       (bỏ CRLF): 4 file root = đúng 4 file `static/` cộng thêm đúng phần Task 13/9.13, không lệch
       logic nào khác — chỉ là sửa vị trí, không sửa lại nội dung Task 13.
 
+- [x] **Task 14 (Phase 1)** — `CharacterScore`: heuristic tính điểm nhân vật + quyết định
+      KEEP/SAFE TO SPEND, tách biệt hoàn toàn khỏi `computeTeamPlan` (không sửa file đó/test của
+      nó). Thêm vào `static/app.js` (sau `renderTeamPlan`, trước phần Roster state):
+      `getPlannableActs`, `computeCurrentActRelevance`, `computeFutureBossValue` (hàm **riêng,
+      thay được** theo đúng yêu cầu task — chỉ tái dùng `BOSS_ACT_NAMES`/`collectActRooms`/
+      `matchesAdvantage` + trọng số Boss ×2 sẵn có, không bịa dữ liệu matchup), `computeOpportunityCost`
+      (độ khan hiếm — bao nhiêu thành viên roster khác có thể thay thế đúng nhu cầu Boss tương lai
+      đó), `decideCharacterScore` (luật ưu tiên cố định → 1 trong 5 reason string cố định, không
+      phải chỉ so điểm tổng), `computeCharacterScore`/`computeRosterScores` (entry point thuần,
+      không DOM).
+      **"Hiện tại" không có RunState thật** (đã chốt hoãn ở Task 9.14) nên dùng đúng 1 proxy: Act
+      đầu tiên có battle trong danh sách mùa (giống hệt định nghĩa `idx === 0` `computeTeamPlan`
+      đã dùng cho `startingCastOnly`) — có ghi rõ trong comment đây là proxy, không phải tiến độ
+      run thật.
+      Test mới: `static/test-character-score.html` (đúng convention fixture cố định + PASS/FAIL) —
+      31 assertion: nhân vật giá trị cao → KEEP; nhân vật giá trị thấp → SAFE_TO_SPEND với đúng
+      reason string mẫu; future Boss value một mình đổi quyết định; opportunity cost một mình đổi
+      quyết định (roster khan hiếm vs dư thừa cùng 1 nhu cầu); tính xác định (gọi lại cùng input ra
+      cùng kết quả); edge case (acts rỗng/undefined, act không có battle, power thiếu/hỏng, nhân
+      vật không khớp gì cả, Act hiện tại chính là Boss nhưng không có nhu cầu tương lai);
+      `computeFutureBossValue` test riêng độc lập (đúng yêu cầu "MUST be a separate... component").
+      **Chạy thật bằng jsdom + `python -m http.server`** (như tiền lệ các task trước, không commit
+      vào repo): `test-character-score.html` 31/31 PASS. Regression toàn bộ suite frontend cũ:
+      `test-app.html` 12/12, `test-team-plan.html` 27/27, `test-roster.html` 31/31,
+      `test-error-state.html` 11/11 — tổng **112/112 PASS**, không đổi hành vi cũ nào.
+      `pytest tests/` backend: **55/55 pass** (Task 14 thuần frontend, không đụng `app/*.py`).
+      **Chưa làm (để dành Task 15/16 theo đúng phạm vi được giao)**: chưa wire `computeRosterScores`
+      vào UI/`renderTeamPlan` — hiện chỉ là component gọi được từ code, chưa hiển thị KEEP/SAFE TO
+      SPEND trên trang thật. Chưa có CORE/FILLER, chưa có Encounter model.
+      **Giả định/giới hạn cần biết**: (1) "current Act" là proxy (Act đầu mùa), không phải tiến độ
+      run thật — nếu sau này có RunState thật (ngoài phạm vi Phase 1) cần thay lại input này; (2)
+      ngưỡng số (`SCORE_HIGH_POWER=4`, `SCORE_LOW_POWER=2`, `OPPORTUNITY_COST_HIGH=1`) là heuristic
+      tự chọn hợp lý, chưa tuning với dữ liệu người chơi thật; (3) "current Act low threat" chỉ có
+      đúng 1 tín hiệu khả dụng (có phải Boss Act hay không) — không có Threat/mechanic model nào
+      khác theo đúng quyết định hoãn ở Architecture.md.
+
 - Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (32 test) đều pass offline.
   Lưu ý dài hạn: `theater_collector.py` parse wikitext seasonal — mùa sau wiki có thể đổi cấu
   trúc `{{Domain Enemies}}` và làm gãy parser; khi đó cần re-test thủ công Task 2 + curl thật

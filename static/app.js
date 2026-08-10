@@ -772,6 +772,201 @@ function renderTeamPlan(container, plan, roster) {
 }
 
 // ---------------------------------------------------------------------------
+// Task 14 (Phase 1): CharacterScore — deterministic resource-value heuristic
+// ---------------------------------------------------------------------------
+//
+// Goal (see PROJECT_MEMORY.md Task 9.14 "Product pivot" + Architecture.md):
+// help decide which roster characters are worth SPENDING Vigor on now vs
+// KEEPing in reserve, based on resource management — NOT the same question
+// computeTeamPlan answers ("who should be on the strongest team right now").
+// A character can be the best pick for today's Act and still be flagged
+// KEEP here if a scarce future Boss need depends on them; a strong
+// character can be SAFE TO SPEND if nothing upcoming needs them. This is a
+// deterministic HEURISTIC (same caveat as computeTeamPlan above), not an
+// optimal solver, and it deliberately does NOT touch computeTeamPlan or its
+// tests — it's a separate, independently testable component (see
+// test-character-score.html), built only from data this app already has:
+//   - `power`: the user's own 1-5 self-rating (Task 13).
+//   - BOSS_ACT_NAMES + collectActRooms/matchesAdvantage (Task 9.7-9.12):
+//     which Acts are Boss Acts and which element(s) each Act's room(s) want.
+// No Encounter/Threat/mechanic model, no Role field, no invented matchup
+// data — all explicitly out of Phase 1 scope (see Architecture.md).
+//
+// Phase 2.2 update: this app now HAS a RunState (Phase 2.1, see the
+// "RunState" section below) that tracks the player's real position
+// (`currentAct`) in the run. Every function below that used to hardcode
+// "current Act = index 0" now takes an explicit `currentActIndex` parameter
+// instead, defaulting to DEFAULT_CURRENT_ACT_INDEX (0) so:
+//   - callers that don't pass one (existing test fixtures, and any code not
+//     yet wired to RunState) get EXACTLY the old Phase 1 behavior — "current
+//     Act = the first plannable Act" — unchanged;
+//   - `refreshRosterUi()` (wired below) passes the real
+//     `runState.currentAct` instead, so the Coach uses the player's actual
+//     position.
+// "Future" now means "strictly after `currentActIndex`" (idx >
+// currentActIndex) instead of the old "idx !== CURRENT_ACT_INDEX" — with
+// `currentActIndex` always 0 in Phase 1 this was equivalent (nothing can be
+// before index 0), but a real, moving `currentActIndex` needs Acts already
+// played to stop counting as "future Boss need" once they're behind you.
+// No other scoring rule (weights, KEEP/SAFE_TO_SPEND thresholds, reasons)
+// changes — this is only the "what counts as now/future" boundary becoming
+// real instead of a fixed proxy.
+
+/** Index into the plannable-acts list (see getPlannableActs) treated as
+ * "now" when no real `currentActIndex` is supplied — see module comment
+ * above for why this default, not a real one, when RunState isn't wired. */
+const DEFAULT_CURRENT_ACT_INDEX = 0;
+
+/** Same Boss weighting computeTeamPlan already uses for its task-priority
+ * pass (`weight: info.isBoss ? 2 : 1`) — reused here rather than invented,
+ * per the Task 14 requirement to reuse the existing Boss x2 weighting. */
+const BOSS_VALUE_WEIGHT = 2;
+const NON_BOSS_VALUE_WEIGHT = 1;
+
+/** Acts with something to plan for, in season order, each carrying its Boss
+ * flag + rooms (element requirements). Deliberately independent of
+ * computeTeamPlan's own internal `actInfos` (no shared state) — mirrors the
+ * identical `battles.length > 0` filter so "the season" means the same
+ * thing in both places, without CharacterScore reaching into or depending
+ * on computeTeamPlan's implementation. */
+function getPlannableActs(acts) {
+  const out = [];
+  for (const act of acts || []) {
+    if ((act.battles || []).length === 0) continue;
+    out.push({
+      actName: act.act_name,
+      isBoss: BOSS_ACT_NAMES.has(act.act_name),
+      rooms: collectActRooms(act),
+    });
+  }
+  return out;
+}
+
+/** Current-Act/Boss relevance: does this character's element match a room
+ * in the season's first planned Act, and is that Act a Boss Act? "Low
+ * threat" for the current Act, in this heuristic, means only one thing —
+ * the only signal this app has for it: the Act is not one of the 4 known
+ * Boss Acts (no invented Threat/mechanic data — see module comment). */
+function computeCurrentActRelevance(member, plannableActs, currentActIndex = DEFAULT_CURRENT_ACT_INDEX) {
+  const currentAct = plannableActs[currentActIndex];
+  if (!currentAct) return { matches: false, isBossAct: false, weight: 0 };
+  const matches = currentAct.rooms.some((r) => matchesAdvantage(member, r.advantages));
+  const weight = matches ? (currentAct.isBoss ? BOSS_VALUE_WEIGHT : NON_BOSS_VALUE_WEIGHT) : 0;
+  return { matches, isBossAct: currentAct.isBoss, weight };
+}
+
+/**
+ * Task 14: future Boss value — deliberately its OWN, separate, replaceable
+ * function (per the task requirement) so a richer heuristic can swap in
+ * later (e.g. real per-Boss matchup data, if this app ever gets a reliable
+ * source for it) without touching computeCharacterScore's other inputs or
+ * its decision rules. For now it only reuses reliable data already in this
+ * file: which Acts are Boss Acts (BOSS_ACT_NAMES) and which element(s)
+ * each Boss Act's room(s) want (collectActRooms + matchesAdvantage) — see
+ * module comment above for what counts as "future" without a RunState.
+ */
+function computeFutureBossValue(member, plannableActs, currentActIndex = DEFAULT_CURRENT_ACT_INDEX) {
+  let value = 0;
+  plannableActs.forEach((act, idx) => {
+    if (idx <= currentActIndex || !act.isBoss) return;
+    for (const room of act.rooms) {
+      if (matchesAdvantage(member, room.advantages)) value += BOSS_VALUE_WEIGHT;
+    }
+  });
+  return value;
+}
+
+/**
+ * Task 14: opportunity cost of spending this character's Vigor now instead
+ * of preserving it — how SCARCE they are in the roster for the same future
+ * Boss coverage computeFutureBossValue already found for them. A future
+ * Boss room only this one character can cover costs more to spend now
+ * (BOSS_VALUE_WEIGHT / 1 other candidate) than one 4 different roster
+ * members could all equally cover (BOSS_VALUE_WEIGHT / 4) — reuses the
+ * exact same room/weight data as computeFutureBossValue, invents nothing
+ * new. Zero whenever computeFutureBossValue is zero (same trigger
+ * condition), by construction.
+ */
+function computeOpportunityCost(member, roster, plannableActs, currentActIndex = DEFAULT_CURRENT_ACT_INDEX) {
+  let cost = 0;
+  plannableActs.forEach((act, idx) => {
+    if (idx <= currentActIndex || !act.isBoss) return;
+    for (const room of act.rooms) {
+      if (!matchesAdvantage(member, room.advantages)) continue;
+      const coverCount = roster.filter((m) => matchesAdvantage(m, room.advantages)).length;
+      cost += BOSS_VALUE_WEIGHT / Math.max(coverCount, 1);
+    }
+  });
+  return cost;
+}
+
+const SCORE_HIGH_POWER = 4; // power >= this counts as "high power" on the 1-5 scale
+const SCORE_LOW_POWER = 2; // power <= this counts as "low power" on the 1-5 scale
+// >= this opportunity-cost value counts as "scarce" — a future Boss room
+// with only 1-2 roster candidates (BOSS_VALUE_WEIGHT / coverCount >= 1)
+// crosses this; 3+ equally-capable candidates (2/3 ≈ 0.67) doesn't.
+const OPPORTUNITY_COST_HIGH = 1;
+
+/**
+ * Deterministic KEEP / SAFE TO SPEND decision + a fixed reason string, from
+ * fixed-priority rules (not just "score above/below a cutoff") — this is
+ * what makes KEEP/SAFE TO SPEND a genuine resource-management decision
+ * rather than a restatement of "high score = strong". Every branch returns
+ * exactly one of a small set of deterministic reason strings.
+ */
+function decideCharacterScore({ power, current, futureBossValue, opportunityCost }) {
+  if (opportunityCost >= OPPORTUNITY_COST_HIGH && futureBossValue > 0) {
+    return { decision: "KEEP", reason: "High opportunity cost: preserve for a future Boss." };
+  }
+  if (power >= SCORE_HIGH_POWER && futureBossValue > 0) {
+    return { decision: "KEEP", reason: "High power + strong future Boss value." };
+  }
+  if (futureBossValue > 0) {
+    return { decision: "KEEP", reason: "Some future Boss value — preserve over an equivalent option." };
+  }
+  if (power <= SCORE_LOW_POWER && !current.isBossAct) {
+    return { decision: "SAFE_TO_SPEND", reason: "Low power + low future value + current Act is low threat." };
+  }
+  return { decision: "SAFE_TO_SPEND", reason: "No future Boss relies on this character — safe to use now." };
+}
+
+/**
+ * Task 14: CharacterScore — the standalone, testable resource-value
+ * component this task asks for. Pure function (no DOM/fetch/localStorage),
+ * so it's directly callable from a fixed fixture in
+ * test-character-score.html, same convention as computeTeamPlan /
+ * test-team-plan.html. `roster` is needed (not just `member`) because
+ * opportunity cost is inherently about the member's place *within* the
+ * roster, not a property of the member alone.
+ */
+function computeCharacterScore(member, roster, acts, currentActIndex = DEFAULT_CURRENT_ACT_INDEX) {
+  const plannableActs = getPlannableActs(acts);
+  const power = normalizePower(member.power);
+  const current = computeCurrentActRelevance(member, plannableActs, currentActIndex);
+  const futureBossValue = computeFutureBossValue(member, plannableActs, currentActIndex);
+  const opportunityCost = computeOpportunityCost(member, roster, plannableActs, currentActIndex);
+  const score = power + current.weight + futureBossValue + opportunityCost;
+  const { decision, reason } = decideCharacterScore({ power, current, futureBossValue, opportunityCost });
+
+  return {
+    name: member.name,
+    power,
+    currentRelevance: current,
+    futureBossValue,
+    opportunityCost,
+    score,
+    decision, // "KEEP" | "SAFE_TO_SPEND"
+    reason,
+  };
+}
+
+/** Score every roster member against the season's Acts. Pure, no DOM —
+ * Task 15/16 (not this task) wire this into the team-plan UI. */
+function computeRosterScores(acts, roster, currentActIndex = DEFAULT_CURRENT_ACT_INDEX) {
+  return roster.map((member) => computeCharacterScore(member, roster, acts, currentActIndex));
+}
+
+// ---------------------------------------------------------------------------
 // Roster state: localStorage-backed (this is a normal local web app, not a
 // Claude artifact, so browser storage is fine/expected here).
 // ---------------------------------------------------------------------------
