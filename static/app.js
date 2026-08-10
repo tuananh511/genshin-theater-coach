@@ -779,6 +779,35 @@ function renderTeamPlan(container, plan, roster) {
 const ROSTER_STORAGE_KEY = "gtc_roster_v1";
 let roster = [];
 
+// Task 13: Power rating (1-5) added to the roster member shape. This is
+// pure input from the user (a self-assessed "how strong is this build"
+// number) — no scoring/KEEP-SAFE-TO-SPEND logic reads it yet, that's
+// Task 14/15/16. This task only has to (a) collect it and (b) never lose
+// a roster saved before this field existed.
+const POWER_MIN = 1;
+const POWER_MAX = 5;
+const POWER_DEFAULT = 3;
+
+/** Coerce any raw `power` value (missing, wrong type, out-of-range, a
+ * decimal, a string like "3", NaN, ...) into a valid integer 1-5. Falls
+ * back to POWER_DEFAULT instead of throwing — a bad/missing value should
+ * never be a reason to lose the rest of the roster member. */
+function normalizePower(rawPower) {
+  const n = Number(rawPower);
+  if (!Number.isInteger(n) || n < POWER_MIN || n > POWER_MAX) return POWER_DEFAULT;
+  return n;
+}
+
+/** Migrate 1 raw roster member (possibly saved by a version of this app
+ * from before `power` existed, or hand-edited localStorage) into the
+ * current shape. Only ever adds/fixes `power` — every other field the
+ * member already had (name/element/reserve/starting/anything future code
+ * adds) passes through untouched, so this can never silently drop data. */
+function migrateRosterMember(raw) {
+  return { ...raw, power: normalizePower(raw.power) };
+}
+
+
 // Task 9.8: character DB (GET /api/characters) for name-autocomplete +
 // auto-fill element. Best-effort only — an empty map just means the form
 // behaves exactly like before this feature existed (plain free-text entry).
@@ -813,7 +842,11 @@ let lastActs = [];
 function loadRosterFromStorage() {
   try {
     const raw = window.localStorage.getItem(ROSTER_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    // Task 13: migrate every entry so rosters saved before `power` existed
+    // (or a hand-edited/corrupted `power` value) come out with a valid
+    // 1-5 power instead of `undefined` — never drops the entry itself.
+    return Array.isArray(parsed) ? parsed.map(migrateRosterMember) : [];
   } catch (_) {
     return [];
   }
@@ -840,6 +873,25 @@ function renderRoster(container, list) {
       `${member.starting ? " · có sẵn từ đầu" : ""}` +
       `${member.reserve ? " · giữ cho Boss" : ""}`;
     li.appendChild(label);
+
+    // Task 13: Power (1-5) editable in place. Not read by any
+    // scoring/plan logic yet (Task 14/15) -- just collected + persisted.
+    const powerSelect = document.createElement("select");
+    powerSelect.className = "roster-list__power";
+    powerSelect.setAttribute("aria-label", `Power của ${member.name}`);
+    for (let p = POWER_MIN; p <= POWER_MAX; p++) {
+      const opt = document.createElement("option");
+      opt.value = String(p);
+      opt.textContent = `★${p}`;
+      powerSelect.appendChild(opt);
+    }
+    powerSelect.value = String(normalizePower(member.power));
+    powerSelect.addEventListener("change", () => {
+      member.power = normalizePower(powerSelect.value);
+      saveRosterToStorage();
+    });
+    li.appendChild(powerSelect);
+
 
     const removeBtn = document.createElement("button");
     removeBtn.type = "button";
@@ -965,6 +1017,7 @@ if (typeof document !== "undefined" && document.getElementById("btn-refresh")) {
       const elementEl = document.getElementById("roster-input-element");
       const reserveEl = document.getElementById("roster-input-reserve");
       const startingEl = document.getElementById("roster-input-starting");
+      const powerEl = document.getElementById("roster-input-power");
       const name = nameEl.value.trim();
       const element = elementEl.value.trim();
       if (!name || !element) return;
@@ -973,6 +1026,7 @@ if (typeof document !== "undefined" && document.getElementById("btn-refresh")) {
         element,
         reserve: reserveEl.checked,
         starting: startingEl ? startingEl.checked : false,
+        power: normalizePower(powerEl ? powerEl.value : POWER_DEFAULT),
       });
       saveRosterToStorage();
       rosterForm.reset();

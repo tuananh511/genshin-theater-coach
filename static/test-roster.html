@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Task 13 — test roster Power field (normalize + migration + UI)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+    #roster-fixture { display: none; } /* hidden container app.js renders into; not the real page */
+  </style>
+</head>
+<body>
+  <h1>Task 13 — Test roster Power field (fixture cố định, không gọi API/localStorage thật của trình duyệt)</h1>
+  <div id="results"></div>
+
+  <!-- Container renderRoster() renders into. Hidden — test harness only. -->
+  <ul id="roster-fixture"></ul>
+
+  <!-- app.js as a classic script exposes normalizePower/migrateRosterMember/
+       loadRosterFromStorage/renderRoster etc. at top-level scope. This page
+       has no #btn-refresh, so the DOM auto-wire block at the bottom of
+       app.js (real fetch, real event listeners) stays inert here — same
+       convention as test-app.html/test-team-plan.html. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    // Use a namespaced key so this test never touches the real app's saved
+    // roster if this page is ever opened in a browser that also has the
+    // real app open on the same origin.
+    const TEST_KEY = "gtc_roster_v1__test13";
+    function withTestKey(fn) {
+      const real = window.localStorage.getItem.bind(window.localStorage);
+      const realSet = window.localStorage.setItem.bind(window.localStorage);
+      // loadRosterFromStorage/saveRosterToStorage always use ROSTER_STORAGE_KEY
+      // (gtc_roster_v1) directly, so to test them without touching a real
+      // save, temporarily point ROSTER_STORAGE_KEY-shaped calls at TEST_KEY
+      // by writing/reading TEST_KEY ourselves and calling the *pure* helper
+      // (migrateRosterMember) directly instead of the storage-key constant.
+      // (loadRosterFromStorage itself is exercised separately below using
+      // the real key, then cleaned up immediately after.)
+      return fn();
+    }
+
+    // ---- normalizePower: valid inputs pass through unchanged ----
+    {
+      report("normalizePower(1) === 1", normalizePower(1) === 1);
+      report("normalizePower(5) === 5", normalizePower(5) === 5);
+      report("normalizePower(3) === 3", normalizePower(3) === 3);
+    }
+
+    // ---- normalizePower: invalid inputs fall back to POWER_DEFAULT (3) ----
+    {
+      report("normalizePower(undefined) -> default", normalizePower(undefined) === POWER_DEFAULT);
+      report("normalizePower(null) -> default", normalizePower(null) === POWER_DEFAULT);
+      report("normalizePower(0) -> default (dưới min)", normalizePower(0) === POWER_DEFAULT);
+      report("normalizePower(6) -> default (trên max)", normalizePower(6) === POWER_DEFAULT);
+      report("normalizePower(-3) -> default", normalizePower(-3) === POWER_DEFAULT);
+      report("normalizePower(3.5) -> default (không phải số nguyên)", normalizePower(3.5) === POWER_DEFAULT);
+      report("normalizePower('abc') -> default (không phải số)", normalizePower("abc") === POWER_DEFAULT);
+      report("normalizePower('3') -> 3 (string số hợp lệ vẫn coerce được)", normalizePower("3") === 3);
+      report("normalizePower(NaN) -> default", normalizePower(NaN) === POWER_DEFAULT);
+    }
+
+    // ---- migrateRosterMember: adds/fixes power, never drops other fields ----
+    {
+      const raw = { name: "A", element: "Pyro", reserve: true, starting: false };
+      const migrated = migrateRosterMember(raw);
+      report(
+        "migrateRosterMember: member cũ (không có power) -> power = default",
+        migrated.power === POWER_DEFAULT,
+        JSON.stringify(migrated)
+      );
+      report(
+        "migrateRosterMember: giữ nguyên mọi field cũ khác (name/element/reserve/starting)",
+        migrated.name === "A" && migrated.element === "Pyro" && migrated.reserve === true && migrated.starting === false
+      );
+
+      const rawWithBadPower = { name: "B", element: "Hydro", power: 99 };
+      const migratedBad = migrateRosterMember(rawWithBadPower);
+      report(
+        "migrateRosterMember: power ngoài khoảng (99) được sửa về default, không giữ giá trị sai",
+        migratedBad.power === POWER_DEFAULT
+      );
+
+      const rawWithGoodPower = { name: "C", element: "Cryo", power: 4 };
+      const migratedGood = migrateRosterMember(rawWithGoodPower);
+      report(
+        "migrateRosterMember: power hợp lệ (4) giữ nguyên, không bị ép về default",
+        migratedGood.power === 4
+      );
+    }
+
+    // ---- loadRosterFromStorage: real migration through the real storage
+    // key + real localStorage, save/restore around the test so this file
+    // never clobbers a real saved roster if opened on the same origin. ----
+    {
+      const backup = window.localStorage.getItem("gtc_roster_v1");
+      try {
+        // Old-format roster (as if saved before Task 13): no `power` field.
+        window.localStorage.setItem(
+          "gtc_roster_v1",
+          JSON.stringify([
+            { name: "Người chơi cũ 1", element: "Anemo", reserve: false, starting: true },
+            { name: "Người chơi cũ 2", element: "Geo", reserve: true, starting: false },
+          ])
+        );
+        const migrated = loadRosterFromStorage();
+        report(
+          "loadRosterFromStorage: roster cũ (2 member, không có power) migrate xong vẫn còn đủ 2 member",
+          migrated.length === 2,
+          JSON.stringify(migrated)
+        );
+        report(
+          "loadRosterFromStorage: mọi member cũ nhận power = default (3), không bị undefined",
+          migrated.every((m) => m.power === POWER_DEFAULT)
+        );
+        report(
+          "loadRosterFromStorage: tên/hệ/reserve/starting của member cũ không đổi",
+          migrated[0].name === "Người chơi cũ 1" &&
+            migrated[0].element === "Anemo" &&
+            migrated[0].starting === true &&
+            migrated[1].reserve === true
+        );
+
+        // Mixed roster: 1 valid power, 1 invalid (out of range), 1 missing.
+        window.localStorage.setItem(
+          "gtc_roster_v1",
+          JSON.stringify([
+            { name: "Valid", element: "Pyro", power: 5 },
+            { name: "Invalid", element: "Hydro", power: 0 },
+            { name: "Missing", element: "Dendro" },
+          ])
+        );
+        const mixed = loadRosterFromStorage();
+        report(
+          "loadRosterFromStorage: power hợp lệ (5) giữ nguyên sau khi load",
+          mixed[0].power === 5
+        );
+        report(
+          "loadRosterFromStorage: power=0 (ngoài khoảng, có thể do sửa tay localStorage) -> default",
+          mixed[1].power === POWER_DEFAULT
+        );
+        report(
+          "loadRosterFromStorage: member thiếu hẳn field power -> default",
+          mixed[2].power === POWER_DEFAULT
+        );
+        report(
+          "loadRosterFromStorage: không mất member nào dù có power hỏng (vẫn đủ 3)",
+          mixed.length === 3
+        );
+
+        // Corrupted JSON entirely -> existing try/catch behavior (empty
+        // array, no throw) must still hold after Task 13's change.
+        window.localStorage.setItem("gtc_roster_v1", "{not valid json");
+        let threw = false;
+        let corrupted = null;
+        try {
+          corrupted = loadRosterFromStorage();
+        } catch (_) {
+          threw = true;
+        }
+        report(
+          "loadRosterFromStorage: JSON hỏng hoàn toàn -> không throw, trả về []",
+          !threw && Array.isArray(corrupted) && corrupted.length === 0
+        );
+
+        // Non-array JSON (e.g. someone hand-edited to a single object).
+        window.localStorage.setItem("gtc_roster_v1", JSON.stringify({ name: "not an array" }));
+        const nonArray = loadRosterFromStorage();
+        report(
+          "loadRosterFromStorage: JSON hợp lệ nhưng không phải mảng -> trả về [] an toàn",
+          Array.isArray(nonArray) && nonArray.length === 0
+        );
+      } finally {
+        if (backup === null) window.localStorage.removeItem("gtc_roster_v1");
+        else window.localStorage.setItem("gtc_roster_v1", backup);
+      }
+    }
+
+    // ---- renderRoster: Power <select> rendered + editable per row ----
+    {
+      const container = document.getElementById("roster-fixture");
+      // Local roster array standing in for the real global `roster` — the
+      // real change-handler in renderRoster mutates the member object it
+      // was given directly (same reference as what's in this array), then
+      // calls the real saveRosterToStorage(), which persists whatever the
+      // *global* `roster` variable currently holds. So for this block we
+      // point the global roster at our local fixture array too.
+      const backup = window.localStorage.getItem("gtc_roster_v1");
+      const previousGlobalRoster = roster;
+      try {
+        const list = [
+          { name: "Nhân vật X", element: "Electro", reserve: false, starting: true, power: 4 },
+          { name: "Nhân vật Y", element: "Dendro", reserve: true, starting: false, power: 0 }, // invalid on purpose
+        ];
+        roster = list;
+        renderRoster(container, list);
+
+        const selects = container.querySelectorAll(".roster-list__power");
+        report(
+          "renderRoster: mỗi member trong list có đúng 1 <select> Power",
+          selects.length === 2
+        );
+        report(
+          "renderRoster: member power hợp lệ (4) hiển thị đúng giá trị trong <select>",
+          selects[0].value === "4"
+        );
+        report(
+          "renderRoster: member power hỏng (0, ngoài khoảng) hiển thị bằng default (3) chứ không phải '0'",
+          selects[1].value === "3"
+        );
+        report(
+          "renderRoster: mỗi <select> Power có đủ 5 option (★1..★5)",
+          selects[0].options.length === 5
+        );
+
+        // Simulate the user changing Power for the first member via the UI.
+        selects[0].value = "2";
+        selects[0].dispatchEvent(new Event("change"));
+        report(
+          "Đổi Power qua <select> cập nhật đúng field power trên chính member object",
+          list[0].power === 2
+        );
+
+        const saved = JSON.parse(window.localStorage.getItem("gtc_roster_v1") || "[]");
+        report(
+          "Đổi Power qua <select> gọi saveRosterToStorage() thật, localStorage phản ánh giá trị mới",
+          Array.isArray(saved) && saved[0] && saved[0].power === 2,
+          JSON.stringify(saved)
+        );
+      } finally {
+        roster = previousGlobalRoster;
+        if (backup === null) window.localStorage.removeItem("gtc_roster_v1");
+        else window.localStorage.setItem("gtc_roster_v1", backup);
+      }
+    }
+
+    window.__testsDone = true;
+  </script>
+</body>
+</html>

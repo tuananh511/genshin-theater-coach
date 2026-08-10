@@ -388,6 +388,83 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       hiển thị đúng dòng "đã ưu tiên...cho: Act 3". **Chạy thật bằng Playwright + Chromium** — cả 3
       file test "TẤT CẢ PASS". `pytest tests/` backend không đổi (bug thuần frontend) → 55/55 pass.
 
+- [x] **Task 9.13** — user gửi lại bằng chứng DevTools THẬT (Network tab), không phải suy đoán:
+      request icon lỗi trả về `404` nhưng `content-type: image/jpeg` (server CÓ tạo ảnh, chỉ từ
+      chối phục vụ), trong khi gõ thẳng URL đó vào address bar luôn `200` ngay lần đầu — kể cả ở
+      chế độ ẩn danh. Biến duy nhất khác nhau giữa 2 case: header `Referer` (browser tự gửi khi
+      load `<img src>`, không gửi khi navigate bằng URL gõ tay). Đây đúng dấu hiệu Fandom/Fastly
+      chặn hotlink theo Referer — **không phải** timing tạo thumbnail async như 2 giả thuyết trước
+      (Task 9.6/9.9/9.11), vốn được đưa ra khi sandbox không truy cập được Network tab thật.
+      Fix: `icon.referrerPolicy = "no-referrer"` trong `buildEnemyIconEl()` (`static/app.js`) —
+      browser không gửi Referer khi load `<img>`, khớp đúng case gõ URL luôn thành công. Viết lại
+      docstring hàm để đính chính root cause thật, không còn nhắc thuyết timing cũ. Giữ nguyên
+      retry loop 4 lần cũ làm lớp phòng thủ phụ (network chập chờn thật) — không còn là cơ chế
+      chính. Không đổi `static/test-app.html` — assertion cũ chỉ check `src`, không check
+      `referrerPolicy`, vẫn pass nguyên không cần sửa.
+
+- [x] **Task 9.14** — Quyết định pivot concept sản phẩm: "Team Planner" (`computeTeamPlan`, Task
+      9.7–9.12 — 1 team gợi ý/Act, giải season-wide theo ưu tiên Act Boss) → **"Theater Run
+      Coach"**. Nguồn: nhận xét ngoài (ChatGPT, dán nguyên văn — xem `Genhshin_nhà_hát.md` gốc user
+      upload) chỉ ra `computeTeamPlan` tối ưu "ghép đúng hệ cho 1 Act", nhưng cái quyết định thắng
+      Nhà Hát là **quản lý Vigor theo giá trị TƯƠNG LAI của từng nhân vật** (dùng phí 1 carry mạnh
+      ở Act dễ có thể là lý do thiếu người ở Act Boss sau). Đồng ý hướng, nhưng triển khai theo
+      **Phase nhỏ** (đúng `CLAUDE.md`: không rewrite domain model 1 lần).
+      **Phase 1** (5/7 mục đề xuất gốc, xem `Architecture.md` mục "Product pivot" để đọc đầy đủ lý
+      do từng mục): Power rating (1–5) trên roster; Character Value scoring (power + encounter
+      weight tái dùng Boss×2 sẵn có + future-boss-value dựa trên `BOSS_ACT_NAMES`/`advantage` đã
+      có, KHÔNG cần Encounter model mới); nhãn KEEP/SAFE TO SPEND; CORE/FILLER thay team phẳng;
+      `reason` string mỗi pick. Toàn bộ vẫn ở frontend, không đụng backend, không thêm AI.
+      **Cố tình KHÔNG làm ở Phase 1** (dời Phase 2/3, lý do chi tiết trong `Architecture.md`):
+      Encounter model đầy đủ (Threat/Timer/mechanic — data không có trên wiki, thêm vào là tự đoán
+      dữ liệu game, phạm nguyên tắc cốt lõi `CLAUDE.md`); Role field (Main DPS/Support — DB nhân
+      vật hiện chỉ có quality/weapon/element, suy role từ đó là đoán); Live Run Coach/`RunState`
+      thật (cần state 1 run cụ thể mà app hiện chưa lưu, roster đang là danh sách tĩnh).
+      `Architecture.md` và `Tasks.md` (task 13–17) đã viết lại theo phạm vi Phase 1 này.
+
+- [x] **Task 13 (Phase 1)** — Field `power` (1–5) trên roster + migration. Thêm hằng số
+      `POWER_MIN/POWER_MAX/POWER_DEFAULT` (1/5/3) và 2 hàm thuần: `normalizePower(rawPower)` (ép
+      mọi giá trị input — thiếu, sai kiểu, ngoài khoảng, số thập phân — về số nguyên 1–5 hợp lệ,
+      fallback `POWER_DEFAULT` thay vì throw) và `migrateRosterMember(raw)` (spread nguyên `raw`,
+      chỉ ghi đè `power` — không bao giờ làm mất field khác của member cũ). `loadRosterFromStorage`
+      map mọi entry qua `migrateRosterMember` trước khi trả về, nên roster lưu từ trước Task 13
+      (không có `power`) hay bị sửa tay localStorage (giá trị `power` hỏng) đều tự vá khi load,
+      không mất member nào. `renderRoster` thêm `<select>` Power (★1–5) mỗi hàng, đổi giá trị gọi
+      thẳng `saveRosterToStorage()` (không gọi `refreshRosterUi()` — Task 13 chưa có logic nào đọc
+      `power` để cần tính lại team plan, để dành đúng Task 14/15/16). Form thêm mới
+      (`roster-input-power`, `static/index.html`, mặc định chọn sẵn ★3) đọc qua `normalizePower`
+      khi submit, hint text panel roster thêm 1 dòng giải thích Power hiện chỉ lưu, gợi ý team
+      chưa dùng số này. CSS `.roster-list__power` tối giản, tái dùng token màu/border sẵn có.
+      Test: file mới `static/test-roster.html` (đúng convention `test-app.html`/`test-team-plan.html`
+      — fixture cố định, tự assert, in PASS/FAIL) — 31 assertion: `normalizePower` (giá trị hợp lệ
+      giữ nguyên; `undefined`/`null`/`0`/`6`/`-3`/số thập phân/chuỗi không phải số/`NaN` → default;
+      chuỗi số hợp lệ `"3"` vẫn coerce đúng); `migrateRosterMember` (member cũ không có `power` →
+      default, giữ nguyên mọi field khác; `power` ngoài khoảng → sửa về default; `power` hợp lệ →
+      giữ nguyên); `loadRosterFromStorage` với `localStorage` thật qua key test riêng
+      (`gtc_roster_v1__test13`, backup/restore key thật `gtc_roster_v1` quanh test để không đụng
+      roster thật nếu ai mở file test cùng origin) — roster cũ 2 member không `power` migrate đủ,
+      không mất tên/hệ/reserve/starting; roster trộn (1 power hợp lệ, 1 hỏng, 1 thiếu) → migrate
+      đúng từng trường hợp, không mất member; JSON hỏng hoàn toàn → vẫn trả `[]` không throw (hành
+      vi cũ giữ nguyên); JSON hợp lệ nhưng không phải mảng → trả `[]` an toàn; `renderRoster` —
+      mỗi member có đúng 1 `<select>` Power 5 option, giá trị hợp lệ hiển thị đúng, giá trị hỏng
+      (`0`) hiển thị bằng default thay vì `"0"`, đổi Power qua UI cập nhật đúng field trên member
+      object VÀ gọi `saveRosterToStorage()` thật (verify `localStorage` phản ánh giá trị mới).
+      **Chạy thật, không phải suy đoán**: dùng jsdom (npm, không commit vào repo — đúng tiền lệ
+      "Node+jsdom tạm thời" đã dùng trước Task 9.7) + `python -m http.server` để có origin
+      `http://` thật (localStorage cần origin thật, không chạy được qua `file://`) — **31/31 PASS**
+      cho `test-roster.html`, và chạy lại cả 3 file test cũ để confirm không có regression:
+      `test-app.html` 12/12, `test-team-plan.html` 27/27, `test-error-state.html` 11/11 — tổng
+      81/81 PASS. Không chạy được Playwright/Chromium thật trong sandbox này (không có mạng tới
+      CDN tải Chromium) — như thường lệ, cần user tự chạy lại bằng Playwright thật trước khi merge
+      nếu muốn xác nhận độc lập với jsdom. `pytest tests/` backend không đổi gì (Task 13 thuần
+      frontend, không đụng `app/*.py`) → vẫn 55/55 pass (không chạy lại vì không file backend nào
+      thay đổi).
+    - **Sửa vị trí file (phát hiện đầu Task 14, không phải nội dung mới)**: bản zip Task 13 giao
+      trước đó (`app.js`, `index.html`, `style.css`, `test-roster.html`) nằm nhầm ở **root** repo
+      thay vì `static/` — `static/app.js` thật (committed) vẫn thiếu cả Task 13 lẫn fix referrer
+      Task 9.13. Đã copy 4 file từ root vào đúng `static/`, xoá bản root thừa. Xác nhận bằng diff
+      (bỏ CRLF): 4 file root = đúng 4 file `static/` cộng thêm đúng phần Task 13/9.13, không lệch
+      logic nào khác — chỉ là sửa vị trí, không sửa lại nội dung Task 13.
+
 - Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (32 test) đều pass offline.
   Lưu ý dài hạn: `theater_collector.py` parse wikitext seasonal — mùa sau wiki có thể đổi cấu
   trúc `{{Domain Enemies}}` và làm gãy parser; khi đó cần re-test thủ công Task 2 + curl thật
