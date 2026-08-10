@@ -1241,6 +1241,363 @@ function computeTeamComposition(
 }
 
 // ---------------------------------------------------------------------------
+// Phase 2.3: Run-aware Coach recalculation — single pure entry point.
+//
+// Goal (per Phase 2.3 spec): whenever RunState changes, the Coach must
+// recalculate FROM the current RunState — not from static constants/proxies
+// — using the clean flow:
+//   RunState -> Coach analysis -> CharacterScore -> KEEP/SAFE_TO_SPEND
+//            -> Team composition -> recommendation
+// `computeCoachAnalysis` below IS that flow, collapsed into one function so
+// there is exactly ONE place that derives "what does RunState mean for the
+// Coach right now" (currentActIndex, vigorByName, availableNames) instead of
+// every caller re-deriving those three by hand. It is the one function
+// `refreshRosterUi()` (DOM wiring, further down this file) calls to get a
+// full recommendation; a future caller should call this too rather than
+// re-assembling computeRosterScores/computeTeamComposition itself.
+//
+// Purity (requirement 5 — analysis must never mutate RunState): every
+// function this calls (getPlannableActs, computeRosterScores ->
+// computeCharacterScore, computeTeamComposition, buildVigorByName) is
+// already pure/read-only — none of them write to `runState`, `roster`, or
+// localStorage. `computeCoachAnalysis` itself doesn't either. State
+// mutation only ever happens via the explicit user actions in the "Phase
+// 2.2" RunState-mutators section above (`setCurrentAct`,
+// `applyCombatEventVigor`) — this function never calls either.
+//
+// Determinism (requirement 6): same RunState + same roster + same acts
+// always produces the same recommendation — every function in the chain is
+// a pure function of its arguments (no Date.now(), no Math.random(), no
+// hidden mutable module state read here), same convention as every other
+// compute* function in this file.
+// ---------------------------------------------------------------------------
+
+/**
+ * Phase 2.5 — recover a `currentAct` pointer that no longer matches the
+ * currently loaded season's plannable Acts (e.g. a RunState was persisted
+ * while a season had N Acts, then the loaded season data has fewer — stale
+ * cache, season rollover, hand-edited storage, ...). Deliberately does NOT
+ * change the RunState schema — this only decides which index
+ * computeCoachAnalysis actually uses (and, via its caller, what gets
+ * persisted back).
+ *   - No plannable Acts at all (`plannableActsCount` 0): return `currentAct`
+ *     unchanged. There is no valid index to clamp to, and every downstream
+ *     function already has its own "no current Act" empty-state fallback
+ *     (see computeCurrentActRelevance's `if (!currentAct) return ...`) —
+ *     nothing here should invent a fake Act 0.
+ *   - `currentAct` already a valid index (0 <= currentAct < count): return
+ *     it UNCHANGED, even if it's not the default — a valid in-range value
+ *     is never "corrected" away.
+ *   - Otherwise (out of range — the stale case this exists for; also
+ *     covers a non-integer/negative value defensively even though
+ *     isValidRunState already rejects those on load): clamp to the last
+ *     valid Act (`plannableActsCount - 1`), the nearest valid position to
+ *     "still mid-run" rather than resetting all the way back to Act 1.
+ */
+function recoverCurrentAct(currentAct, plannableActsCount) {
+  if (!Number.isInteger(plannableActsCount) || plannableActsCount <= 0) return currentAct;
+  if (Number.isInteger(currentAct) && currentAct >= 0 && currentAct < plannableActsCount) return currentAct;
+  return plannableActsCount - 1;
+}
+
+/**
+ * RunState -> full Coach recommendation, in one pass. Pure: reads
+ * `runState`/`roster`/`acts`, returns a new result object, mutates nothing.
+ *   - `runState` may be `null` (no RunState loaded yet, e.g. a test page) —
+ *     falls back to the same "Phase 1, no RunState" defaults every function
+ *     below already has on its own (DEFAULT_CURRENT_ACT_INDEX, no Vigor
+ *     gate, no availability gate), so this is safe to call unconditionally.
+ * Returns:
+ *   - `plannableActs`: getPlannableActs(acts) — handed back so a caller
+ *     (e.g. the Act selector UI) doesn't need to recompute it separately.
+ *   - `currentActIndex`: the index actually used (from RunState, or the
+ *     default) — run through recoverCurrentAct (Phase 2.5) so a stale/
+ *     out-of-range RunState.currentAct can never be used to index into
+ *     `plannableActs`. A caller that wants to persist the recovery need
+ *     only compare this to `runState.currentAct` (see refreshRosterUi).
+ *   - `scores`: computeRosterScores() — CharacterScore (power, current Act
+ *     relevance, future Boss value, opportunity cost, KEEP/SAFE_TO_SPEND +
+ *     reason) for every roster member, already evaluated against
+ *     `currentActIndex`.
+ *   - `composition`: computeTeamComposition() — CORE/SUPPORT/FILLER +
+ *     keptForFuture/unused/unavailable(Vigor)/locked(not yet unlocked),
+ *     already evaluated against `currentActIndex` + Vigor + availability.
+ */
+function computeCoachAnalysis(runState, roster, acts) {
+  const plannableActs = getPlannableActs(acts);
+  const rawCurrentActIndex = runState ? runState.currentAct : DEFAULT_CURRENT_ACT_INDEX;
+  const currentActIndex = recoverCurrentAct(rawCurrentActIndex, plannableActs.length);
+  const vigorByName = runState ? buildVigorByName(runState, roster) : null;
+  const availableNames =
+    runState && Array.isArray(runState.availableCharacters) ? new Set(runState.availableCharacters) : null;
+
+  const scores = computeRosterScores(acts, roster, currentActIndex);
+  const composition = computeTeamComposition(acts, roster, currentActIndex, vigorByName, availableNames);
+
+  return { plannableActs, currentActIndex, scores, composition };
+}
+
+// ---------------------------------------------------------------------------
+// Task 16 (Phase 1): Coach recommendation — output + UI.
+//
+// Goal (per task spec): make computeCharacterScore (Task 14) and
+// computeTeamComposition (Task 15) understandable to a player. This layer
+// adds NO new decision logic of its own — no new score, no new KEEP/SAFE
+// TO SPEND rule, no new CORE/SUPPORT/FILLER rule, no new game data. It only
+// answers, from data those two components already produced:
+//   - "Who should I use?"   -> the CORE/SUPPORT/FILLER team list.
+//   - "Who should I save?"  -> the KEEP list (keptForFuture).
+//   - "Why?"                -> the deterministic `reason` string already
+//                              attached to every entry by Task 14, plus
+//                              (for CORE) which room/advantage it covers.
+// Also surfaces the SAFE_TO_SPEND characters not needed this Act (`unused`)
+// so the player can see who else is available, and a short list of
+// deterministic warnings (team under-strength, no current Act to plan for,
+// a KEEP character having to fill CORE anyway).
+// ---------------------------------------------------------------------------
+
+/**
+ * Deterministic warning strings for the coach recommendation. Pure function
+ * of a computeTeamComposition() result — same convention as
+ * computeTeamPlan's buildWarning, but this is its own list (a recommendation
+ * can have more than one thing worth flagging).
+ */
+function computeCoachWarnings(composition) {
+  const warnings = [];
+
+  if (!composition.actName) {
+    warnings.push("Không có Act nào đang cần lên kế hoạch trong dữ liệu mùa hiện tại.");
+    return warnings;
+  }
+
+  const teamSize = composition.core.length + composition.support.length + composition.filler.length;
+  if (teamSize === 0) {
+    warnings.push("Chưa có nhân vật nào trong đội hình phù hợp cho Act này — hãy thêm nhân vật vào đội hình.");
+  } else if (teamSize < TEAM_SIZE) {
+    warnings.push(
+      `Đội hình gợi ý chỉ có ${teamSize}/${TEAM_SIZE} người — thêm nhân vật SAFE TO SPEND để lấp đủ chỗ, hoặc cứ dùng tạm.`
+    );
+  }
+
+  if (composition.core.some((m) => m.decision === "KEEP")) {
+    warnings.push(
+      "Có nhân vật thuộc diện KEEP vẫn phải dùng ở CORE vì là lựa chọn duy nhất khớp lợi thế Act này — " +
+        "cân nhắc bổ sung nhân vật hệ tương ứng nếu muốn giữ họ."
+    );
+  }
+
+  // Task 18: KEEP can now also be used as a SUPPORT/FILLER fallback (not
+  // just forced into CORE by a room match) when no SAFE_TO_SPEND
+  // alternative remains — a distinct reason from the CORE case above, so a
+  // separate warning explains it rather than silently reusing the
+  // "khớp lợi thế" (room match) wording, which wouldn't apply here.
+  if ([...composition.support, ...composition.filler].some((m) => m.decision === "KEEP")) {
+    warnings.push(
+      "Có nhân vật thuộc diện KEEP phải dùng để lấp đủ đội hình vì không còn nhân vật SAFE TO SPEND nào khác — " +
+        "cân nhắc bổ sung nhân vật SAFE TO SPEND nếu muốn giữ họ."
+    );
+  }
+
+  return warnings;
+}
+
+/** One row of the recommended CORE/SUPPORT/FILLER team: role + decision
+ * badges, power, and the deterministic reason (Task 14) — this answers
+ * "who to use" (the row itself) and "why" (the reason text) together. */
+function buildCoachMemberRow(entry) {
+  const li = document.createElement("li");
+  li.className = "coach__member";
+
+  const roleBadge = document.createElement("span");
+  roleBadge.className = `role-badge role-badge--${entry.role.toLowerCase()}`;
+  roleBadge.textContent = entry.role;
+  li.appendChild(roleBadge);
+
+  const name = document.createElement("span");
+  name.className = "coach__member-name";
+  name.textContent = `${entry.name} (★${entry.power})`;
+  li.appendChild(name);
+
+  const decisionBadge = document.createElement("span");
+  const isKeep = entry.decision === "KEEP";
+  decisionBadge.className = `decision-badge decision-badge--${isKeep ? "keep" : "safe"}`;
+  decisionBadge.textContent = isKeep ? "KEEP" : "SAFE TO SPEND";
+  li.appendChild(decisionBadge);
+
+  const reason = document.createElement("span");
+  reason.className = "coach__member-reason";
+  const matched =
+    entry.matchedAdvantages && entry.matchedAdvantages.length > 0
+      ? `Khớp lợi thế: ${entry.matchedAdvantages.join(" · ")} — `
+      : "";
+  reason.textContent = `${matched}${entry.reason}`;
+  li.appendChild(reason);
+
+  return li;
+}
+
+/** One row of a KEEP / SAFE-TO-SPEND side list (keptForFuture / unused) —
+ * same decision badge + reason as the team rows, no role badge (they're
+ * not on the recommended team this Act). */
+function buildCoachSideRow(entry) {
+  const li = document.createElement("li");
+  li.className = "coach__side-item";
+
+  const name = document.createElement("span");
+  name.className = "coach__member-name";
+  name.textContent = `${entry.name} (★${entry.power})`;
+  li.appendChild(name);
+
+  const decisionBadge = document.createElement("span");
+  const isKeep = entry.decision === "KEEP";
+  decisionBadge.className = `decision-badge decision-badge--${isKeep ? "keep" : "safe"}`;
+  decisionBadge.textContent = isKeep ? "KEEP" : "SAFE TO SPEND";
+  li.appendChild(decisionBadge);
+
+  const reason = document.createElement("span");
+  reason.className = "coach__member-reason";
+  reason.textContent = entry.reason;
+  li.appendChild(reason);
+
+  return li;
+}
+
+/**
+ * Task 16: render a computeTeamComposition() result into `container`. Pure
+ * w.r.t. globals other than `document` (same convention as renderActs /
+ * renderTeamPlan) — testable from a fixture in test-coach-recommendation.html
+ * without a real roster/API. `roster` is only used for the "nothing to
+ * recommend yet" empty state, matching renderTeamPlan's own empty check.
+ */
+function renderCoachRecommendation(container, composition, roster) {
+  container.innerHTML = "";
+
+  if (!roster || roster.length === 0) {
+    // The roster panel's own team-plan empty state already tells the player
+    // to add characters first — no need to repeat the message here too.
+    return;
+  }
+
+  const heading = document.createElement("h3");
+  heading.className = "coach__title";
+  heading.textContent = composition.actName
+    ? `Coach gợi ý — ${composition.actName}`
+    : "Coach gợi ý";
+  container.appendChild(heading);
+
+  for (const w of computeCoachWarnings(composition)) {
+    const p = document.createElement("p");
+    p.className = "coach__warning";
+    p.textContent = w;
+    container.appendChild(p);
+  }
+
+  const teamEntries = [...composition.core, ...composition.support, ...composition.filler];
+  if (teamEntries.length > 0) {
+    const label = document.createElement("p");
+    label.className = "coach__group-label";
+    label.textContent = "Nên dùng ngay:";
+    container.appendChild(label);
+
+    const teamList = document.createElement("ul");
+    teamList.className = "coach__team";
+    for (const entry of teamEntries) teamList.appendChild(buildCoachMemberRow(entry));
+    container.appendChild(teamList);
+  }
+
+  if (composition.keptForFuture.length > 0) {
+    const section = document.createElement("div");
+    section.className = "coach__section";
+    const h = document.createElement("h4");
+    h.className = "coach__section-title";
+    h.textContent = "Nên giữ lại cho Act Boss sau (KEEP)";
+    section.appendChild(h);
+    const list = document.createElement("ul");
+    list.className = "coach__side-list";
+    for (const entry of composition.keptForFuture) list.appendChild(buildCoachSideRow(entry));
+    section.appendChild(list);
+    container.appendChild(section);
+  }
+
+  if (composition.unused.length > 0) {
+    const section = document.createElement("div");
+    section.className = "coach__section";
+    const h = document.createElement("h4");
+    h.className = "coach__section-title";
+    h.textContent = "An toàn để dùng thêm nếu cần (SAFE TO SPEND, chưa cần cho Act này)";
+    section.appendChild(h);
+    const list = document.createElement("ul");
+    list.className = "coach__side-list";
+    for (const entry of composition.unused) list.appendChild(buildCoachSideRow(entry));
+    section.appendChild(list);
+    container.appendChild(section);
+  }
+
+  // Phase 2.2: characters excluded from the recommendation because their
+  // Vigor is exhausted this run — distinct from `unused` (safe but not
+  // needed) and `keptForFuture` (deliberately preserved); these simply
+  // CAN'T be fielded anymore. Only present at all when composition was
+  // computed with Vigor tracking (see computeTeamComposition's
+  // `vigorByName` parameter) and at least one member is exhausted.
+  if (composition.unavailable && composition.unavailable.length > 0) {
+    const section = document.createElement("div");
+    section.className = "coach__section";
+    const h = document.createElement("h4");
+    h.className = "coach__section-title";
+    h.textContent = "Hết Vigor — không thể dùng trong run này nữa";
+    section.appendChild(h);
+    const list = document.createElement("ul");
+    list.className = "coach__side-list";
+    for (const entry of composition.unavailable) {
+      const li = document.createElement("li");
+      li.className = "coach__side-item";
+      const name = document.createElement("span");
+      name.className = "coach__member-name";
+      name.textContent = `${entry.name} (★${entry.power})`;
+      li.appendChild(name);
+      const reason = document.createElement("span");
+      reason.className = "coach__member-reason";
+      reason.textContent = entry.reason;
+      li.appendChild(reason);
+      list.appendChild(li);
+    }
+    section.appendChild(list);
+    container.appendChild(section);
+  }
+
+  // Phase 2.3: characters excluded because they aren't unlocked yet this
+  // run (RunState.availableCharacters, Act 1 only — see
+  // computeTeamComposition's `availableNames` parameter doc). Distinct
+  // reason from Vigor exhaustion above — these characters are fine, just
+  // not obtained yet.
+  if (composition.locked && composition.locked.length > 0) {
+    const section = document.createElement("div");
+    section.className = "coach__section";
+    const h = document.createElement("h4");
+    h.className = "coach__section-title";
+    h.textContent = "Chưa có sẵn từ đầu run";
+    section.appendChild(h);
+    const list = document.createElement("ul");
+    list.className = "coach__side-list";
+    for (const entry of composition.locked) {
+      const li = document.createElement("li");
+      li.className = "coach__side-item";
+      const name = document.createElement("span");
+      name.className = "coach__member-name";
+      name.textContent = `${entry.name} (★${entry.power})`;
+      li.appendChild(name);
+      const reason = document.createElement("span");
+      reason.className = "coach__member-reason";
+      reason.textContent = entry.reason;
+      li.appendChild(reason);
+      list.appendChild(li);
+    }
+    section.appendChild(list);
+    container.appendChild(section);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Roster state: localStorage-backed (this is a normal local web app, not a
 // Claude artifact, so browser storage is fine/expected here).
 // ---------------------------------------------------------------------------

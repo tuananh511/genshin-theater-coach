@@ -548,6 +548,87 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       từng room trước khi tính chuyện lấp chỗ trống); (3) ngưỡng `COMPOSITION_FILLER_POWER` dùng
       lại nguyên `SCORE_LOW_POWER=2` của Task 14, chưa tuning riêng.
 
+- [x] **Task 16 (Phase 1)** — Coach recommendation: output + UI, làm cho kết quả của Task 14
+      (`computeCharacterScore`) và Task 15 (`computeTeamComposition`) hiểu được với người chơi.
+      Task này **không thêm logic quyết định mới** — không có score mới, không có luật
+      KEEP/SAFE_TO_SPEND mới, không có luật CORE/SUPPORT/FILLER mới, không có dữ liệu game mới —
+      chỉ hiển thị đúng những gì Task 14/15 đã tính ra, dưới dạng người chơi đọc được ngay.
+      Thêm vào `static/app.js` (sau `computeTeamComposition`, trước phần Roster state):
+      `computeCoachWarnings(composition)` (cảnh báo xác định — Act hiện tại không tồn tại/đội
+      trống/đội thiếu người dưới `TEAM_SIZE`/có nhân vật KEEP bị ép dùng vào CORE vì là lựa chọn
+      duy nhất), `buildCoachMemberRow`/`buildCoachSideRow` (1 dòng DOM cho 1 nhân vật, kèm badge
+      role CORE/SUPPORT/FILLER, badge quyết định KEEP/SAFE TO SPEND, và `reason` string có sẵn từ
+      Task 14 — không viết lại/diễn giải lại reason, hiển thị verbatim kèm nhãn tiếng Việt), và
+      `renderCoachRecommendation(container, composition, roster)` (entry point render, cùng quy
+      ước "pure w.r.t. `document`" như `renderActs`/`renderTeamPlan` — test được từ fixture, không
+      cần fetch/localStorage thật).
+      **3 câu hỏi UI phải trả lời được** (đúng yêu cầu task): "Dùng ai?" → danh sách CORE + SUPPORT
+      + FILLER ở đầu card (nhãn role rõ ràng từng dòng); "Giữ ai?" → mục riêng "Nên giữ lại cho Act
+      Boss sau (KEEP)" liệt kê `keptForFuture`; "Tại sao?" → mỗi dòng (cả đội hình lẫn mục KEEP) đều
+      có `reason` xác định kèm theo, CORE có thêm "Khớp lợi thế: ..." cho biết đúng room nào được
+      che. Mục "An toàn để dùng thêm nếu cần (SAFE TO SPEND, chưa cần cho Act này)" liệt kê
+      `unused` — trả lời thêm "còn ai an toàn để dùng nếu cần" mà không phải đọc lại toàn bộ roster.
+      Dây (wire) vào `refreshRosterUi()` — cùng chỗ đã gọi `computeTeamPlan`/`renderTeamPlan`, thêm
+      đúng 2 dòng gọi `computeTeamComposition` + `renderCoachRecommendation` vào 1 container mới
+      `#coach-recommendation`, có guard `if (coachEl)` nên các trang test cũ (không có phần tử này)
+      không bị ảnh hưởng — **không sửa** `computeTeamPlan`/`renderTeamPlan`/`refreshRosterUi`'s
+      logic cũ nào khác.
+      `static/index.html`: thêm 1 `<section class="coach-panel" id="coach-recommendation"></section>`
+      mới ngay sau panel roster, trống mặc định (ẩn qua CSS `:empty` khi chưa có roster) — không
+      sửa bất kỳ phần tử/section nào đã có. `static/style.css`: thêm 1 block CSS mới cho
+      `.coach-panel` (cùng ngôn ngữ thẻ card macOS như `.roster-panel`: nền trắng mờ, bo góc, đổ
+      bóng nhẹ) + badge role (`.role-badge--core/support/filler`, màu tím/xanh dương/xám trung tính
+      — tách biệt hẳn với `.badge--use/avoid/bounty` của quái để 2 hệ badge không lẫn nhau) + badge
+      quyết định (`.decision-badge--keep` màu hổ phách như `.badge--bounty`, `.decision-badge--safe`
+      tái dùng đúng palette xanh lá của `.badge--use`) — không sửa CSS section nào đã có.
+      Test mới: `static/test-coach-recommendation.html` (đúng convention fixture cố định +
+      PASS/FAIL) — 19 assertion: `computeCoachWarnings` xác định (không có Act hiện tại; đội trống;
+      đội dưới 4 người kèm đúng số "x/4"; đội đủ 4 người → không cảnh báo; nhân vật KEEP bị ép vào
+      CORE → đúng cảnh báo; gọi lại cùng input ra cùng cảnh báo); `renderCoachRecommendation` DOM
+      (roster rỗng → không render gì, không lặp lại thông báo trống của team-plan; render đủ
+      CORE/SUPPORT/FILLER kèm đúng badge role + lý do + "Khớp lợi thế" cho CORE; không có mục
+      KEEP/SAFE-TO-SPEND khi cả 2 danh sách rỗng; có mục KEEP + SAFE-TO-SPEND kèm lý do khi có dữ
+      liệu — kịch bản 1 nhân vật Cryo hiếm bị 2 Act Boss (Act 3, 6) cùng cần → xác nhận đúng rơi vào
+      `keptForFuture` chứ không phải đội hình Act 1 (Pyro); cảnh báo thiếu người cũng xuất hiện
+      trong DOM chứ không chỉ ở hàm thuần; render lại cùng input 2 lần ra cùng `textContent`).
+      **Chạy thật bằng jsdom + `python -m http.server`** (đúng tiền lệ Task 13/14/15, không commit
+      `node_modules`/script runner vào repo): `test-coach-recommendation.html` **19/19 PASS**.
+      Regression toàn bộ suite frontend cũ: `test-app.html` 12/12, `test-team-plan.html` 27/27,
+      `test-roster.html` 31/31, `test-character-score.html` 31/31, `test-team-composition.html`
+      23/23, `test-error-state.html` 11/11 — tổng **154/154 PASS**, không đổi hành vi cũ nào (không
+      sửa `computeTeamPlan`/`computeCharacterScore`/`computeTeamComposition`/`renderTeamPlan` hay
+      file test nào đã có). `pytest tests/`: **55/55 pass** (Task 16 thuần frontend, không đụng
+      `app/*.py`, không đụng backend/API/scraping/game data nào).
+      **Giả định/giới hạn cần biết**: (1) vẫn dùng đúng 1 proxy "Act hiện tại" (`CURRENT_ACT_INDEX`)
+      Task 14/15 đã dùng — không phải tiến độ run thật (chưa có RunState, cố tình hoãn từ Task
+      9.14); (2) `reason` hiển thị verbatim tiếng Anh (chuỗi xác định có sẵn từ Task 14) kèm nhãn
+      tiếng Việt bao quanh (badge/label), không dịch lại nội dung reason — tránh rủi ro diễn giải
+      sai một chuỗi vốn được thiết kế để xác định/test được; (3) mục "An toàn để dùng thêm" chỉ
+      liệt kê nhân vật SAFE_TO_SPEND KHÔNG được chọn vào đội Act hiện tại — không phải toàn bộ
+      SAFE_TO_SPEND trong roster (những người đã ở CORE/SUPPORT/FILLER không lặp lại ở đây, tránh
+      trùng lặp thông tin); (4) chưa dừng lại ở Task 17 theo đúng yêu cầu — không tự ý mở rộng thêm
+      Encounter/RunState/AI nào.
+
+- [x] **Task 17 (Phase 1) — Integration & QA**. Chạy toàn bộ test suite backend (`pytest tests/`:
+      55/55 pass) + frontend (`test-app.html` 12/12, `test-team-plan.html` 27/27, `test-roster.html`
+      31/31, `test-character-score.html` 31/31, `test-team-composition.html` 23/23,
+      `test-coach-recommendation.html` 19/19, `test-error-state.html` 11/11 — tổng 154/154, không
+      regression). Không có config lint/type-check nào trong repo (không ESLint/ruff/mypy,
+      không `package.json`) — CI chỉ chạy `pytest`, xác nhận đây là trạng thái thật, không phải
+      thiếu sót của Task 17. **Bug thật tìm thấy và sửa**: `computeTeamComposition` (Task 15) xử
+      lý room CORE theo đúng thứ tự xuất hiện trong dữ liệu — nhưng 1 room có thể chấp nhận nhiều
+      hệ cùng lúc (dữ liệu thật, xem comment `collectActRooms`), nên xử lý room rộng trước có thể
+      "đốt" 1 ứng viên linh hoạt, để room hẹp còn lại 0 ứng viên dù vẫn có cách gán hợp lệ phủ đủ
+      cả 2 room. Sửa bằng cách xử lý room bị ràng buộc chặt nhất (ít ứng viên nhất) trước, thay vì
+      theo thứ tự dữ liệu gốc — chỉ đổi thứ tự room được giải quyết, không đổi luật xếp hạng ứng
+      viên trong 1 room (`compositionCandidateSort`). Thêm 2 assertion regression vào
+      `test-team-composition.html` (mục 7) tái hiện đúng bug. Không đụng backend, không đổi
+      interface/kết quả trả về của `computeTeamComposition`.
+      **Phát hiện thêm (chưa sửa, do người dùng quyết định giữ nguyên)**: repo có 4 file thừa,
+      không track git, nằm ở root (`app.js`/`index.html`/`style.css`/`test-roster.html`) — là bản
+      snapshot cũ hơn, thiếu toàn bộ Task 14-16. Không ảnh hưởng runtime (FastAPI chỉ mount
+      `static/`). Người dùng xác nhận giữ nguyên, không xoá.
+
 - [x] **Task 18 (Phase 1 correction) — Sửa lại ngữ nghĩa KEEP trong `computeTeamComposition`**.
       **Vấn đề**: KEEP trước đó hoạt động như "cấm dùng" thay vì "ưu tiên giữ lại" — nhân vật KEEP
       bị loại hoàn toàn khỏi SUPPORT/FILLER, nên nếu roster không đủ nhân vật SAFE_TO_SPEND, đội

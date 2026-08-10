@@ -778,6 +778,157 @@ button {
 }
 
 /* ----------------------------------------------------------------------------
+ * Task 16 (Phase 1): Coach recommendation panel — CORE/SUPPORT/FILLER team,
+ * KEEP / SAFE TO SPEND. Same card language as .roster-panel (frosted white,
+ * rounded, subtle shadow) so it reads as part of the same feature family.
+ * -------------------------------------------------------------------------- */
+.coach-panel {
+  background: rgba(255, 255, 255, 0.8);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 14px;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 6px 16px rgba(0, 0, 0, 0.04);
+  padding: 16px 18px 18px;
+  margin-bottom: 20px;
+}
+
+.coach-panel:empty {
+  display: none;
+}
+
+.coach__title {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.coach__warning {
+  font-size: 12.5px;
+  color: #8a4b00;
+  background: #fff9f0;
+  border: 1px solid #ffe2a8;
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin: 0 0 8px;
+  line-height: 1.5;
+}
+
+.coach__group-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #6e6e73;
+  margin: 4px 0 6px;
+}
+
+.coach__team,
+.coach__side-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.coach__member,
+.coach__side-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fafafb;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  font-size: 12.5px;
+}
+
+.coach__member-name {
+  font-weight: 650;
+  color: #1d1d1f;
+}
+
+.coach__member-reason {
+  color: #6e6e73;
+  flex: 1 1 100%;
+  font-size: 12px;
+}
+
+.coach__section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.coach__section-title {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #3a3a3c;
+}
+
+/* Role badges: CORE (purple, matches the app icon accent) / SUPPORT (blue,
+ * matches .btn--add) / FILLER (neutral grey) — distinct from the green/red
+ * use/avoid enemy badges so the two badge families are never confused. */
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 980px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border: 1px solid transparent;
+}
+
+.role-badge--core {
+  background: #f1edfb;
+  color: #6b52c9;
+  border-color: #dcd0f5;
+}
+
+.role-badge--support {
+  background: #e6f2ff;
+  color: #0a66c2;
+  border-color: #c9e2ff;
+}
+
+.role-badge--filler {
+  background: #eef0f2;
+  color: #5b5b60;
+  border-color: #dfe1e4;
+}
+
+/* Decision badges: KEEP (amber, "hold back") / SAFE TO SPEND (green,
+ * reuses the .badge--use palette so "safe" reads the same way everywhere). */
+.decision-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 980px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.decision-badge--keep {
+  background: #fff7e6;
+  color: #8a5a00;
+  border-color: #ffe2a8;
+}
+
+.decision-badge--safe {
+  background: #e8f9ee;
+  color: #1a7f37;
+  border-color: #bce6c8;
+}
+
+
+/* ----------------------------------------------------------------------------
  * Responsive
  * -------------------------------------------------------------------------- */
 @media (max-width: 640px) {

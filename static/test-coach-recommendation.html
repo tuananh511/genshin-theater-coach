@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Task 16 (Phase 1) — test Coach recommendation (computeCoachWarnings + renderCoachRecommendation)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Task 16 (Phase 1) — Test Coach recommendation (fixture cố định, không gọi API/localStorage thật)</h1>
+  <div id="results"></div>
+
+  <!-- app.js as a classic script exposes computeCoachWarnings/
+       renderCoachRecommendation/computeTeamComposition etc. at top-level
+       scope. This page never has #btn-refresh, so the DOM auto-wire block
+       at the bottom of app.js stays inert here — same convention as
+       test-team-composition.html/test-character-score.html. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    /** Same fixture helper shape as test-team-plan.html/test-character-score.html/
+     * test-team-composition.html's act(). */
+    function act(name, advantage, battleNames = ["B0"]) {
+      return {
+        act_name: name,
+        battles: battleNames.map((battle_name) => ({
+          battle_name,
+          variants: [{ variant_index: 1, advantage }],
+        })),
+      };
+    }
+
+    // A scratch container never attached to the visible page — renderCoachRecommendation
+    // just needs *a* DOM node, same convention as renderActs' tests.
+    function scratchEl() {
+      return document.createElement("div");
+    }
+
+    // =========================================================================
+    // computeCoachWarnings — deterministic, pure w.r.t. a computeTeamComposition() result
+    // =========================================================================
+
+    // 1) No current Act at all -> exactly the "no Act to plan for" warning.
+    {
+      const composition = { actName: null, core: [], support: [], filler: [], keptForFuture: [], unused: [] };
+      const warnings = computeCoachWarnings(composition);
+      report(
+        "No current Act -> single 'no Act to plan for' warning",
+        warnings.length === 1 && warnings[0].includes("Không có Act nào"),
+        JSON.stringify(warnings)
+      );
+    }
+
+    // 2) Current Act exists but nobody made the team at all -> "no one fits" warning.
+    {
+      const composition = { actName: "Act 1", core: [], support: [], filler: [], keptForFuture: [], unused: [] };
+      const warnings = computeCoachWarnings(composition);
+      report(
+        "Empty team -> 'no one fits yet' warning",
+        warnings.length === 1 && warnings[0].includes("Chưa có nhân vật nào"),
+        JSON.stringify(warnings)
+      );
+    }
+
+    // 3) Team under TEAM_SIZE (4) but not empty -> under-strength warning, count included.
+    {
+      const composition = {
+        actName: "Act 1",
+        core: [{ name: "A", role: "CORE", power: 5, decision: "SAFE_TO_SPEND", reason: "r" }],
+        support: [],
+        filler: [],
+        keptForFuture: [],
+        unused: [],
+      };
+      const warnings = computeCoachWarnings(composition);
+      report(
+        "1/4 team -> under-strength warning mentions 1/4",
+        warnings.length === 1 && warnings[0].includes("1/4"),
+        JSON.stringify(warnings)
+      );
+    }
+
+    // 4) Full team of 4 -> no under-strength warning.
+    {
+      const full = (n) =>
+        Array.from({ length: n }, (_, i) => ({
+          name: `M${i}`,
+          role: "FILLER",
+          power: 3,
+          decision: "SAFE_TO_SPEND",
+          reason: "r",
+        }));
+      const composition = { actName: "Act 1", core: [], support: [], filler: full(4), keptForFuture: [], unused: [] };
+      const warnings = computeCoachWarnings(composition);
+      report("Full 4-person team -> no warnings", warnings.length === 0, JSON.stringify(warnings));
+    }
+
+    // 5) A KEEP character forced into CORE -> the "forced KEEP" warning appears.
+    {
+      const composition = {
+        actName: "Act 1",
+        core: [{ name: "Rare", role: "CORE", power: 5, decision: "KEEP", reason: "r" }],
+        support: [],
+        filler: [],
+        keptForFuture: [],
+        unused: [],
+      };
+      const warnings = computeCoachWarnings(composition);
+      report(
+        "KEEP character forced into CORE -> forced-KEEP warning present",
+        warnings.some((w) => w.includes("lựa chọn duy nhất khớp lợi thế")),
+        JSON.stringify(warnings)
+      );
+    }
+
+    // 5b) Task 18: a KEEP character used as SUPPORT/FILLER fallback (not
+    // forced into CORE by a room match) -> the distinct fallback warning
+    // appears, not the CORE "khớp lợi thế" one.
+    {
+      const composition = {
+        actName: "Act 1",
+        core: [{ name: "Carry", role: "CORE", power: 5, decision: "SAFE_TO_SPEND", reason: "r" }],
+        support: [{ name: "Rare", role: "SUPPORT", power: 4, decision: "KEEP", reason: "r" }],
+        filler: [],
+        keptForFuture: [],
+        unused: [],
+      };
+      const warnings = computeCoachWarnings(composition);
+      report(
+        "KEEP used as SUPPORT/FILLER fallback -> fallback warning present, not the CORE room-match one",
+        warnings.some((w) => w.includes("lấp đủ đội hình")) && !warnings.some((w) => w.includes("khớp lợi thế Act này")),
+        JSON.stringify(warnings)
+      );
+    }
+
+    // 6) Determinism: same input -> same warnings on repeat calls.
+    {
+      const composition = {
+        actName: "Act 1",
+        core: [{ name: "A", role: "CORE", power: 5, decision: "SAFE_TO_SPEND", reason: "r" }],
+        support: [],
+        filler: [],
+        keptForFuture: [],
+        unused: [],
+      };
+      const w1 = JSON.stringify(computeCoachWarnings(composition));
+      const w2 = JSON.stringify(computeCoachWarnings(composition));
+      report("Same input -> identical warnings on repeat calls", w1 === w2, w1);
+    }
+
+    // =========================================================================
+    // renderCoachRecommendation — DOM output
+    // =========================================================================
+
+    // 7) Empty roster -> nothing rendered (team-plan's own empty state already covers it).
+    {
+      const el = scratchEl();
+      renderCoachRecommendation(el, { actName: "Act 1", core: [], support: [], filler: [], keptForFuture: [], unused: [] }, []);
+      report("Empty roster -> container left empty", el.children.length === 0, `childCount=${el.children.length}`);
+    }
+
+    // 8) Full recommendation: CORE/SUPPORT/FILLER rows + KEEP + SAFE-TO-SPEND sections all render.
+    {
+      const acts = [act("Act 1", "Pyro characters have an advantage")];
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5 }, // -> CORE (matches room)
+        { name: "Helper", element: "Anemo", power: 3 }, // -> SUPPORT (safe, decent power, no room match)
+        { name: "Backup", element: "Geo", power: 1 }, // -> FILLER (safe, low power)
+      ];
+      const composition = computeTeamComposition(acts, roster);
+      const el = scratchEl();
+      renderCoachRecommendation(el, composition, roster);
+
+      const title = el.querySelector(".coach__title");
+      report("Title includes the current Act name", !!title && title.textContent.includes("Act 1"), title && title.textContent);
+
+      const memberRows = el.querySelectorAll(".coach__member");
+      report("One team row rendered per CORE+SUPPORT+FILLER member", memberRows.length === 3, `rows=${memberRows.length}`);
+
+      const coreRow = Array.from(memberRows).find((li) => li.textContent.includes("Carry"));
+      report(
+        "CORE row shows the CORE role badge",
+        !!coreRow && !!coreRow.querySelector(".role-badge--core"),
+        coreRow && coreRow.textContent
+      );
+      report(
+        "CORE row shows which advantage it matched",
+        !!coreRow && coreRow.textContent.includes("Khớp lợi thế"),
+        coreRow && coreRow.textContent
+      );
+
+      const supportRow = Array.from(memberRows).find((li) => li.textContent.includes("Helper"));
+      report(
+        "SUPPORT row shows the SUPPORT role badge + SAFE TO SPEND decision badge",
+        !!supportRow &&
+          !!supportRow.querySelector(".role-badge--support") &&
+          !!supportRow.querySelector(".decision-badge--safe"),
+        supportRow && supportRow.textContent
+      );
+
+      const fillerRow = Array.from(memberRows).find((li) => li.textContent.includes("Backup"));
+      report(
+        "FILLER row shows the FILLER role badge",
+        !!fillerRow && !!fillerRow.querySelector(".role-badge--filler"),
+        fillerRow && fillerRow.textContent
+      );
+
+      report(
+        "No KEEP/SAFE-TO-SPEND side sections when both lists are empty",
+        el.querySelectorAll(".coach__section").length === 0,
+        `sections=${el.querySelectorAll(".coach__section").length}`
+      );
+    }
+
+    // 9) KEEP + SAFE-TO-SPEND side lists render with reasons when non-empty.
+    // A single Cryo character faces 2 future Boss Acts wanting Cryo (Act 3, Act 6)
+    // -> high opportunity cost -> KEEP -> not selected for the current Act's team
+    // (which needs Pyro, not Cryo) -> ends up in keptForFuture, not unused.
+    // Task 18: KEEP is only preserved here because enough SAFE_TO_SPEND
+    // members exist to fill TEAM_SIZE without Rare — Helper2/Helper3 added
+    // so this stays a genuine "not needed" case, not a fallback case (see
+    // static/test-team-composition.html section 8 for fallback-specific
+    // coverage).
+    {
+      const acts = [
+        act("Act 1", "Pyro characters have an advantage"),
+        act("Act 2", "Anemo characters have an advantage"),
+        act("Act 3", "Cryo characters have an advantage"), // Boss Act
+        act("Act 6", "Cryo characters have an advantage"), // Boss Act
+      ];
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5 },
+        { name: "Rare", element: "Cryo", power: 4 }, // scarce future-Boss value -> KEEP
+        { name: "Spare", element: "Anemo", power: 1 }, // matches Act 2's room -> CORE there,
+        // but current Act is Act 1 (Pyro) so Spare doesn't cover Act 1's room and,
+        // being low power + Act 1 not a Boss Act, is SAFE_TO_SPEND and unused this Act.
+        { name: "Helper2", element: "Geo", power: 3 }, // SAFE_TO_SPEND, no room match -> SUPPORT
+        { name: "Helper3", element: "Dendro", power: 3 }, // SAFE_TO_SPEND, no room match -> SUPPORT
+        // Carry(CORE) + Helper2 + Helper3(SUPPORT) + Spare(FILLER) = TEAM_SIZE
+        // on SAFE_TO_SPEND alone, so Rare is never needed as a fallback.
+      ];
+      const composition = computeTeamComposition(acts, roster);
+      const el = scratchEl();
+      renderCoachRecommendation(el, composition, roster);
+
+      report(
+        "Rare (scarce future Boss need) ends up in keptForFuture, not the team",
+        composition.keptForFuture.some((m) => m.name === "Rare"),
+        JSON.stringify(composition.keptForFuture)
+      );
+
+      const keepSection = Array.from(el.querySelectorAll(".coach__section")).find((s) =>
+        s.textContent.includes("giữ lại")
+      );
+      report("KEEP section rendered with a reason for Rare", !!keepSection && keepSection.textContent.includes("Rare"), keepSection && keepSection.textContent);
+
+      if (composition.unused.length > 0) {
+        const safeSection = Array.from(el.querySelectorAll(".coach__section")).find((s) =>
+          s.textContent.includes("SAFE TO SPEND")
+        );
+        report(
+          "SAFE-TO-SPEND section rendered when there is an unused SAFE_TO_SPEND member",
+          !!safeSection,
+          safeSection && safeSection.textContent
+        );
+      } else {
+        report("SAFE-TO-SPEND section check skipped (fixture had no unused member)", true, "n/a");
+      }
+    }
+
+    // 10) Under-strength warning is visible in the rendered output too, not just the pure function.
+    {
+      const acts = [act("Act 1", "Pyro characters have an advantage")];
+      const roster = [{ name: "Solo", element: "Pyro", power: 5 }];
+      const composition = computeTeamComposition(acts, roster);
+      const el = scratchEl();
+      renderCoachRecommendation(el, composition, roster);
+      const warningEl = el.querySelector(".coach__warning");
+      report(
+        "Under-strength team shows a visible warning element",
+        !!warningEl && warningEl.textContent.includes("1/4"),
+        warningEl && warningEl.textContent
+      );
+    }
+
+    // 11) Determinism: rendering the same composition twice produces the same text output.
+    {
+      const acts = [act("Act 1", "Pyro characters have an advantage")];
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5 },
+        { name: "Helper", element: "Anemo", power: 3 },
+      ];
+      const composition = computeTeamComposition(acts, roster);
+      const el1 = scratchEl();
+      const el2 = scratchEl();
+      renderCoachRecommendation(el1, composition, roster);
+      renderCoachRecommendation(el2, composition, roster);
+      report("Rendering the same composition twice -> identical text output", el1.textContent === el2.textContent, "");
+    }
+
+    window.__testsDone = true;
+  </script>
+</body>
+</html>
