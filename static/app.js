@@ -49,28 +49,28 @@ function wikiToInlineText(raw) {
 // ---------------------------------------------------------------------------
 
 /**
- * Task 9.6/9.11: enemy icon <img> with a delayed-retry safety net.
+ * Task 9.6/9.11/9.13: enemy icon <img>.
  *
- * Backend already does a server-side warm-up GET of the thumbnail URL
- * (app/enemy_icons.py) before ever handing it out — but per a real bug
- * report with browser DevTools screenshots (see PROJECT_MEMORY.md Task
- * 9.11), the exact same URL (identical `cb=` query, nothing added) can
- * fail to load the very first time and then load correctly a bit later
- * with no change at all except elapsed wall-clock time: Fandom's thumbnail
- * resizer generates a not-yet-cached size asynchronously, and a request
- * that lands mid-generation can fail outright (not just come back the
- * wrong size). No fixed number of milliseconds of server-side warm-up can
- * *guarantee* generation is done by the time this <img> loads, so this is
- * a second line of defense: retry the exact same URL, spaced out over real
- * time, mirroring the manual "wait, then reload" workaround that was
- * confirmed to work by hand.
+ * Root cause CONFIRMED via real DevTools Network-tab data (not a guess this
+ * time — see PROJECT_MEMORY.md Task 9.13): the failing request comes back
+ * `404` with `content-type: image/jpeg` (i.e. Fandom *did* generate the
+ * thumbnail — it's just refusing to serve it to this request), while
+ * pasting the exact same URL directly into the address bar always returns
+ * `200` on the very first try. The one variable that differs between those
+ * two cases is the `Referer` header: a browser sends it automatically for
+ * an `<img src>` load (the app's own localhost page), but sends none for a
+ * typed-URL navigation. That matches Fandom/Fastly hotlink protection by
+ * Referer, not a thumbnail-generation race — the earlier Task 9.6/9.11
+ * theory (slow async resize, fixed by waiting/retrying) was a plausible
+ * but wrong guess made without Network-tab access from the sandbox.
  *
- * Deliberately reuses the identical iconUrl on every retry (no added query
- * param like the old Task 9.6 `_retry=` one did) — if Fandom's own
- * generation cache is keyed off the full URL, appending a new/different
- * query string on each attempt could make every retry start generation
- * over from scratch instead of ever landing on the URL that's already
- * finished generating.
+ * Fix: `referrerpolicy="no-referrer"` on the <img> so the browser omits
+ * the Referer header, matching the typed-URL case that always works.
+ *
+ * The retry loop below is kept as a cheap second line of defense (e.g. for
+ * genuine transient network blips) but is no longer expected to be doing
+ * the real work — with no Referer sent, the request should just succeed
+ * on the first attempt.
  */
 function buildEnemyIconEl(iconUrl) {
   const icon = document.createElement("img");
@@ -78,6 +78,7 @@ function buildEnemyIconEl(iconUrl) {
   icon.src = iconUrl;
   icon.alt = "";
   icon.loading = "lazy";
+  icon.referrerPolicy = "no-referrer";
 
   const RETRY_DELAYS_MS = [1500, 3000, 6000, 10000];
   let attempt = 0;
