@@ -97,6 +97,15 @@
       <div class="team-plan" id="team-plan"></div>
     </section>
 
+    <!-- Phase 2.2: RunState controls — current Act selector, per-character
+         Vigor (this run), and the explicit "record Combat Event" action
+         that spends Vigor for the currently-recommended team. Wired from
+         Phase 2.1's RunState storage + Phase 2.2's setCurrentAct/
+         applyCombatEventVigor (app.js). Empty until a RunState exists (see
+         renderRunStatePanel). Vigor only ever changes via the button here —
+         never just from viewing/refreshing a recommendation. -->
+    <section class="run-state-panel" id="run-state-panel"></section>
+
     <!-- Task 16 (Phase 1): Coach recommendation — CORE/SUPPORT/FILLER team
          for the current Act, plus who to KEEP vs SAFE TO SPEND and why.
          Wired from Task 14 (computeCharacterScore) + Task 15

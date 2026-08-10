@@ -1605,6 +1605,12 @@ function renderCoachRecommendation(container, composition, roster) {
 const ROSTER_STORAGE_KEY = "gtc_roster_v1";
 let roster = [];
 
+// Phase 2.2: the app's current RunState (Phase 2.1 shape), loaded once at
+// startup via loadOrInitRunState(roster) in the DOM wiring block below.
+// `null` until then — every read site guards for that (test pages that
+// never populate it, or refreshRosterUi() running before startup wiring).
+let runState = null;
+
 // Task 13: Power rating (1-5) added to the roster member shape. This is
 // pure input from the user (a self-assessed "how strong is this build"
 // number) — no scoring/KEEP-SAFE-TO-SPEND logic reads it yet, that's
@@ -1632,7 +1638,6 @@ function normalizePower(rawPower) {
 function migrateRosterMember(raw) {
   return { ...raw, power: normalizePower(raw.power) };
 }
-
 
 // Task 9.8: character DB (GET /api/characters) for name-autocomplete +
 // auto-fill element. Best-effort only — an empty map just means the form
@@ -1686,6 +1691,396 @@ function saveRosterToStorage() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// RunState (Phase 2.1 — see PROJECT_MEMORY.md Task 19 / Tasks.md):
+// minimal persistent state for ONE Theater run, kept deliberately separate
+// from `roster` above:
+//   - PERMANENT (roster, `gtc_roster_v1`): character ownership, `power`.
+//     Survives across runs, edited directly by the user.
+//   - RUN-SPECIFIC (RunState, `gtc_run_state_v1`): currentAct,
+//     characterVigor (remaining this run), availableCharacters (who's
+//     actually usable this run, e.g. only the starting cast at the very
+//     start). Reset at the start of every new run.
+// Mixing these would mean e.g. losing `power` whenever a run resets, or a
+// stale `characterVigor` entry surviving after a character is removed from
+// the roster — kept apart so neither can corrupt the other.
+//
+// Deliberately NOT done this phase (see Tasks.md Phase 2.1 scope): no Act/
+// Vigor deduction logic (Phase 2.2), no wiring into computeTeamPlan/
+// computeCharacterScore/computeTeamComposition (those still use their own
+// CURRENT_ACT_INDEX=0 proxy, untouched), no event/boon history, no
+// Encounter model. This is storage + shape only.
+// ---------------------------------------------------------------------------
+
+const RUN_STATE_STORAGE_KEY = "gtc_run_state_v1";
+const RUN_STATE_VERSION = 1;
+
+// Same per-character Vigor value computeTeamPlan already assumes
+// (`new Map(roster.map((m) => [m.name, 2]))`) — reused, not reinvented, so
+// a real Phase 2.2 deduction step starts from the same number the season-
+// wide planner already uses.
+const RUN_STATE_DEFAULT_VIGOR = 2;
+
+/**
+ * Strict shape check for a value that claims to be a RunState of the
+ * CURRENT version. Anything that fails this is treated as corrupt/invalid
+ * (hand-edited localStorage, a future/older schema, partial writes, etc.)
+ * and never trusted — callers fall back to a fresh RunState instead of
+ * trying to guess what a malformed field "should" mean.
+ */
+function isValidRunState(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  if (raw.version !== RUN_STATE_VERSION) return false;
+  if (!Number.isInteger(raw.currentAct) || raw.currentAct < 0) return false;
+  if (!raw.characterVigor || typeof raw.characterVigor !== "object" || Array.isArray(raw.characterVigor)) {
+    return false;
+  }
+  for (const vigor of Object.values(raw.characterVigor)) {
+    if (!Number.isInteger(vigor) || vigor < 0) return false;
+  }
+  if (!Array.isArray(raw.availableCharacters)) return false;
+  if (!raw.availableCharacters.every((name) => typeof name === "string")) return false;
+  return true;
+}
+
+/**
+ * Build a fresh RunState for a brand-new run, from the CURRENT roster.
+ * Pure function — no DOM, no localStorage.
+ *   - characterVigor: every current roster member starts at
+ *     RUN_STATE_DEFAULT_VIGOR. Members with no (or a blank) `name` are
+ *     skipped — mirrors the existing roster convention that `name` is the
+ *     identity key (computeTeamPlan/CharacterScore key everything off it).
+ *   - availableCharacters: roster members flagged `starting` (Opening/
+ *     Trial Cast — same flag Task 9.10 already added to the roster) if any
+ *     are flagged; otherwise the whole roster. This mirrors computeTeamPlan's
+ *     own `anyStartingFlag` fallback (nobody flagged means don't gate) so
+ *     RunState's initial availability agrees with what the planner already
+ *     assumes for Act 1.
+ *   - currentAct: 0 — an index into the same "plannable acts" ordering
+ *     getPlannableActs()/computeTeamPlan already use. Not read by any
+ *     algorithm yet this phase; stored for Phase 2.2 to consume.
+ */
+function createInitialRunState(roster) {
+  const list = Array.isArray(roster) ? roster : [];
+  const named = list.filter((m) => m && typeof m.name === "string" && m.name);
+
+  const characterVigor = {};
+  for (const m of named) characterVigor[m.name] = RUN_STATE_DEFAULT_VIGOR;
+
+  const startingFlagged = named.filter((m) => m.starting).map((m) => m.name);
+  const availableCharacters = startingFlagged.length > 0 ? startingFlagged : named.map((m) => m.name);
+
+  return {
+    version: RUN_STATE_VERSION,
+    currentAct: 0,
+    characterVigor,
+    availableCharacters,
+  };
+}
+
+/** RunState -> JSON string. Plain JSON — no custom encoding, same
+ * convention as roster (`JSON.stringify(roster)`). */
+function serializeRunState(runState) {
+  return JSON.stringify(runState);
+}
+
+/** JSON string -> RunState, or `null` if the string isn't valid JSON, or
+ * parses to something that fails isValidRunState. Never throws. */
+function deserializeRunState(json) {
+  let parsed;
+  try {
+    parsed = JSON.parse(json);
+  } catch (_) {
+    return null;
+  }
+  return isValidRunState(parsed) ? parsed : null;
+}
+
+/** Persist a RunState. Best-effort, same convention as
+ * saveRosterToStorage() — a failed write (storage full/disabled) just
+ * means the run won't persist, never throws into the caller. Returns
+ * whether the write succeeded, so loadOrInitRunState can tell a save
+ * failure apart from "nothing to load" if it ever needs to. */
+function saveRunStateToStorage(runState) {
+  try {
+    window.localStorage.setItem(RUN_STATE_STORAGE_KEY, serializeRunState(runState));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Load the current run's RunState, or create+persist+return a fresh one if:
+ *   - nothing has been saved yet (new install, or first run ever), or
+ *   - what's saved is corrupt/invalid (bad JSON, wrong shape, hand-edited
+ *     junk, a future/older `version`).
+ * Always returns a usable RunState — never null/undefined, never throws.
+ * This is the one function the rest of the app should call to get "the
+ * current RunState"; it does NOT touch `gtc_roster_v1` in any way, so an
+ * existing saved roster is completely unaffected by anything in this
+ * section (requirement: roster stays backward compatible).
+ */
+function loadOrInitRunState(roster) {
+  try {
+    const raw = window.localStorage.getItem(RUN_STATE_STORAGE_KEY);
+    if (raw) {
+      const parsed = deserializeRunState(raw);
+      if (parsed) return parsed;
+    }
+  } catch (_) {
+    // localStorage unavailable (disabled, sandboxed iframe, ...) — fall
+    // through to a fresh in-memory RunState below.
+  }
+  const fresh = createInitialRunState(roster);
+  saveRunStateToStorage(fresh);
+  return fresh;
+}
+
+/**
+ * Phase 2.5 — explicit "New Run / Reset Run" action. Builds a brand-new
+ * RunState from the CURRENT roster (via createInitialRunState — same
+ * builder loadOrInitRunState already uses for a first-ever run, nothing
+ * reinvented) and persists it, replacing whatever RunState was there
+ * before (fresh Vigor for every current roster member, currentAct back to
+ * 0, availableCharacters recomputed from the roster's `starting` flags).
+ *   - Only ever READS `roster` (to seed Vigor/availability) — never
+ *     mutates it and never touches `gtc_roster_v1`. Permanent roster data
+ *     (name, element, power, starting, reserve) is completely untouched by
+ *     this or any other RunState function.
+ *   - Unlike loadOrInitRunState, this unconditionally starts fresh — it is
+ *     the ONLY way an existing, valid RunState ever gets replaced; nothing
+ *     else in the app resets RunState just because the page reloaded (see
+ *     loadOrInitRunState, which reuses a valid saved RunState as-is).
+ *   - Confirmation (so a stray click doesn't wipe an in-progress run) and
+ *     the UI refresh afterward are the caller's job (DOM wiring below /
+ *     renderRunStatePanel's New Run button) — this function itself is just
+ *     "build fresh + persist + return", so it stays trivially testable.
+ */
+function startNewRun(roster) {
+  const fresh = createInitialRunState(roster);
+  saveRunStateToStorage(fresh);
+  return fresh;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2.2 — Current Act + Vigor tracking, wired ON TOP of the Phase 2.1
+// RunState foundation above. Everything in this section is still pure
+// (no DOM/fetch/localStorage) except the two explicit save calls in the
+// DOM wiring further down — same split as the rest of this file (roster
+// state vs renderRoster, RunState storage vs these mutators).
+//
+// Scope (see PROJECT_MEMORY.md Task 19 "Chưa làm" list — this section is
+// exactly what was deferred there, nothing more):
+//   - `currentAct`: now read by computeCharacterScore/computeTeamComposition
+//     (via the `currentActIndex` parameter added to both — see the module
+//     comment above computeCharacterScore's Task 14 section) instead of the
+//     old fixed `DEFAULT_CURRENT_ACT_INDEX` proxy. `setCurrentAct` below is
+//     the only way the player moves that pointer.
+//   - `characterVigor`: now consumed by computeTeamComposition (via the
+//     `vigorByName` parameter) to exclude exhausted characters from the
+//     recommended team. `applyCombatEventVigor` below is the ONLY function
+//     that reduces it — nothing in the render/compute path above ever
+//     mutates RunState itself, only reads it, so simply displaying a
+//     recommended team never costs Vigor (requirement: Vigor changes only
+//     from an explicit action).
+//   - Still NOT done (unchanged from Phase 2.1, still out of THIS phase):
+//     no event history log, no boon tracking, no Encounter/simulation model,
+//     `availableCharacters` (Companion-Event unlocks) still isn't written to
+//     by anything — a name simply not being in `characterVigor` yet is
+//     treated as "not exhausted" (see `getCharacterVigor`), not "locked".
+// ---------------------------------------------------------------------------
+
+/**
+ * This run's remaining Vigor for one roster member, by name. Reads
+ * `runState.characterVigor[name]` when it's a valid tracked value;
+ * otherwise (member joined the roster after this run's RunState was
+ * created, so `createInitialRunState` never seeded them) falls back to
+ * RUN_STATE_DEFAULT_VIGOR rather than treating a missing entry as already
+ * exhausted (0) — a character this app has never tracked spending shouldn't
+ * silently show as unavailable.
+ */
+function getCharacterVigor(runState, name) {
+  const v = runState && runState.characterVigor ? runState.characterVigor[name] : undefined;
+  return Number.isInteger(v) && v >= 0 ? v : RUN_STATE_DEFAULT_VIGOR;
+}
+
+/** Build the `{ [name]: vigor }` map computeTeamComposition's `vigorByName`
+ * parameter expects, for every named roster member, via getCharacterVigor
+ * above (so members missing from `characterVigor` still get a sane
+ * default instead of silently vanishing from the map). */
+function buildVigorByName(runState, roster) {
+  const map = {};
+  for (const member of roster || []) {
+    if (!member || !member.name) continue;
+    map[member.name] = getCharacterVigor(runState, member.name);
+  }
+  return map;
+}
+
+/**
+ * Move the run's `currentAct` pointer — the ONLY way it changes. Pure:
+ * returns a NEW RunState object, never mutates `runState` (same convention
+ * as createInitialRunState). `actIndex` must be a non-negative integer
+ * (same shape rule isValidRunState already enforces for this field); an
+ * invalid value is rejected and the ORIGINAL runState is returned
+ * unchanged — no clamping/guessing at a "closest valid" index, since this
+ * is a direct user selection (a bad value here is a caller bug, not
+ * something to silently correct).
+ */
+function setCurrentAct(runState, actIndex) {
+  if (!runState || !Number.isInteger(actIndex) || actIndex < 0) return runState;
+  return { ...runState, currentAct: actIndex };
+}
+
+/**
+ * Apply one Combat Event's Vigor cost: -1 Vigor for every character in
+ * `teamNames` (the team actually fielded — see the Task 9.7 module comment
+ * above computeTeamPlan: exactly one team + one Vigor cost per Act's
+ * Combat Event). Pure: returns a NEW RunState, never mutates `runState` —
+ * this is the ONLY function in the whole app that reduces
+ * `characterVigor`, and it must be called explicitly (a UI action), never
+ * as a side effect of computing or displaying a recommendation.
+ *   - Floors at 0 (requirement: Vigor never goes negative) — spending an
+ *     already-exhausted character again is a harmless no-op, so callers
+ *     don't need to pre-filter `teamNames` themselves.
+ *   - A name not yet in `characterVigor` is seeded at
+ *     RUN_STATE_DEFAULT_VIGOR first (same fallback as getCharacterVigor),
+ *     then spent from there, so a mid-run roster addition can still be
+ *     fielded and billed correctly the first time.
+ *   - Duplicate/blank/non-string entries in `teamNames` are ignored or
+ *     de-duplicated — a character is billed once per Combat Event no
+ *     matter how many times their name appears in the input.
+ */
+function applyCombatEventVigor(runState, teamNames) {
+  if (!runState) return runState;
+  const names = Array.from(new Set((teamNames || []).filter((n) => typeof n === "string" && n)));
+  if (names.length === 0) return runState;
+  const characterVigor = { ...runState.characterVigor };
+  for (const name of names) {
+    const before = Number.isInteger(characterVigor[name]) && characterVigor[name] >= 0
+      ? characterVigor[name]
+      : RUN_STATE_DEFAULT_VIGOR;
+    characterVigor[name] = Math.max(0, before - 1);
+  }
+  return { ...runState, characterVigor };
+}
+
+/**
+ * Phase 2.2 UI: current-Act selector + per-character Vigor + the explicit
+ * "record Combat Event" action. Pure w.r.t. globals other than `document`
+ * (same convention as renderCoachRecommendation) — does not read/write
+ * `runState`/localStorage itself; the two callbacks below (`onActChange`/
+ * `onRecordCombatEvent`) are how the caller (refreshRosterUi) actually
+ * persists a change, so this function stays testable from a plain fixture.
+ *   - `plannableActs`: from getPlannableActs(lastActs) — same list
+ *     currentActIndex indexes into everywhere else.
+ *   - `teamNames`: the currently-recommended CORE+SUPPORT+FILLER team (from
+ *     computeTeamComposition), i.e. exactly who the "record Combat Event"
+ *     button will spend Vigor on if clicked.
+ *   - `onNewRun` (Phase 2.5, optional — same "only wire if provided"
+ *     convention as the other two callbacks): called with no arguments
+ *     after the user confirms via window.confirm. The caller (DOM wiring)
+ *     is responsible for actually calling startNewRun()/refreshing — this
+ *     function only asks for confirmation and forwards the click. The
+ *     button is appended LAST (after the Combat Event button + hint) so
+ *     `container.querySelector("button")` still resolves to the Combat
+ *     Event button, exactly as it did before this button existed —
+ *     required so the Phase 2.2 renderRunStatePanel smoke test (which
+ *     locates "the button" by first-match) keeps passing unchanged.
+ */
+function renderRunStatePanel(container, runState, plannableActs, teamNames, onActChange, onRecordCombatEvent, onNewRun) {
+  container.innerHTML = "";
+  if (!runState || Object.keys(runState.characterVigor).length === 0) return;
+
+  const heading = document.createElement("h3");
+  heading.className = "run-state__title";
+  heading.textContent = "Trạng thái run";
+  container.appendChild(heading);
+
+  // --- Current Act selector ---
+  const actRow = document.createElement("div");
+  actRow.className = "run-state__act-row";
+  const actLabel = document.createElement("label");
+  actLabel.className = "run-state__act-label";
+  actLabel.setAttribute("for", "run-state-act-select");
+  actLabel.textContent = "Act hiện tại";
+  actRow.appendChild(actLabel);
+
+  const actSelect = document.createElement("select");
+  actSelect.id = "run-state-act-select";
+  actSelect.className = "run-state__act-select";
+  (plannableActs || []).forEach((act, idx) => {
+    const opt = document.createElement("option");
+    opt.value = String(idx);
+    opt.textContent = act.isBoss ? `${act.actName} (Boss)` : act.actName;
+    if (idx === runState.currentAct) opt.selected = true;
+    actSelect.appendChild(opt);
+  });
+  if (typeof onActChange === "function") {
+    actSelect.addEventListener("change", () => onActChange(Number(actSelect.value)));
+  }
+  actRow.appendChild(actSelect);
+  container.appendChild(actRow);
+
+  // --- Per-character Vigor ---
+  const vigorList = document.createElement("ul");
+  vigorList.className = "run-state__vigor-list";
+  const names = Object.keys(runState.characterVigor).sort((a, b) => a.localeCompare(b));
+  for (const name of names) {
+    const left = runState.characterVigor[name];
+    const li = document.createElement("li");
+    li.className = "run-state__vigor-item";
+    const chip = document.createElement("span");
+    chip.className = "vigor-chip" + (left <= 0 ? " vigor-chip--empty" : "");
+    chip.textContent = `${name}: ${left} Vigor${left <= 0 ? " (hết)" : ""}`;
+    li.appendChild(chip);
+    vigorList.appendChild(li);
+  }
+  container.appendChild(vigorList);
+
+  // --- Record Combat Event action ---
+  const eventBtn = document.createElement("button");
+  eventBtn.type = "button";
+  eventBtn.className = "btn run-state__combat-event-btn";
+  eventBtn.textContent = "Ghi nhận Combat Event (trừ Vigor đội hình đang gợi ý)";
+  const hasTeam = Array.isArray(teamNames) && teamNames.length > 0;
+  eventBtn.disabled = !hasTeam;
+  if (typeof onRecordCombatEvent === "function") {
+    eventBtn.addEventListener("click", () => onRecordCombatEvent(teamNames));
+  }
+  container.appendChild(eventBtn);
+  if (!hasTeam) {
+    const hint = document.createElement("p");
+    hint.className = "run-state__hint";
+    hint.textContent = "Chưa có đội hình nào được gợi ý để ghi nhận.";
+    container.appendChild(hint);
+  }
+
+  // --- New Run action (Phase 2.5) — always LAST in the container, see the
+  // module comment above for why (keeps `querySelector("button")` pointing
+  // at the Combat Event button for existing callers/tests). ---
+  const newRunBtn = document.createElement("button");
+  newRunBtn.type = "button";
+  newRunBtn.className = "btn run-state__new-run-btn";
+  newRunBtn.textContent = "Bắt đầu Run mới";
+  if (typeof onNewRun === "function") {
+    newRunBtn.addEventListener("click", () => {
+      const confirmed =
+        typeof window !== "undefined" && typeof window.confirm === "function"
+          ? window.confirm(
+              "Bắt đầu Run mới sẽ đặt lại Vigor và Act hiện tại của run này về mặc định. " +
+                "Roster (nhân vật, Power, Hệ, cờ có sẵn từ đầu) sẽ KHÔNG bị thay đổi. Tiếp tục?"
+            )
+          : true;
+      if (confirmed) onNewRun();
+    });
+  }
+  container.appendChild(newRunBtn);
+
+  return { actSelect, eventBtn, newRunBtn };
+}
+
 function renderRoster(container, list) {
   container.innerHTML = "";
   list.forEach((member, idx) => {
@@ -1717,7 +2112,6 @@ function renderRoster(container, list) {
       saveRosterToStorage();
     });
     li.appendChild(powerSelect);
-
 
     const removeBtn = document.createElement("button");
     removeBtn.type = "button";
@@ -1822,6 +2216,7 @@ if (typeof document !== "undefined" && document.getElementById("btn-refresh")) {
   const rosterForm = document.getElementById("roster-form");
   if (rosterForm) {
     roster = loadRosterFromStorage();
+    runState = loadOrInitRunState(roster);
     loadCharacterDb();
 
     // Task 9.8: exact-name match against the DB auto-fills the element

@@ -689,6 +689,171 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       thể có trường hợp chưa tối ưu tuyệt đối. Chưa đụng RunState/Encounter/Role/AI nào — đúng
       phạm vi yêu cầu, chưa bắt đầu Phase 2.
 
+- [x] **Task 19 (Phase 2.1) — RunState foundation**. Theo đúng yêu cầu: chỉ storage + shape, KHÔNG
+      Act/Vigor deduction (Phase 2.2), KHÔNG đụng `computeTeamPlan`/`computeCharacterScore`/
+      `computeTeamComposition` (vẫn dùng nguyên `CURRENT_ACT_INDEX = 0` proxy cũ). Thêm vào
+      `static/app.js` (section mới, ngay sau `saveRosterToStorage()`, trước `renderRoster`):
+      `RUN_STATE_STORAGE_KEY` (`gtc_run_state_v1` — key riêng, KHÔNG đụng `gtc_roster_v1`),
+      `RUN_STATE_VERSION = 1`, `RUN_STATE_DEFAULT_VIGOR = 2` (tái dùng đúng số Vigor
+      `computeTeamPlan` đã hardcode, không bịa số mới), `isValidRunState` (shape check nghiêm
+      ngặt), `createInitialRunState(roster)` (pure, init cho run mới), `serializeRunState`/
+      `deserializeRunState` (JSON, `deserialize` trả `null` thay vì throw khi hỏng/sai hình dạng),
+      `saveRunStateToStorage`/`loadOrInitRunState` (localStorage, best-effort, không bao giờ
+      throw ra ngoài).
+      **RunState schema**: `{ version: 1, currentAct: number (>=0, index vào "plannable acts" —
+      cùng thứ tự getPlannableActs()/computeTeamPlan đã dùng, chưa được đọc bởi thuật toán nào),
+      characterVigor: { [tên nhân vật]: number (>=0, nguyên) }, availableCharacters: string[] (tên
+      nhân vật đang dùng được trong run này) }`.
+      **Permanent vs run-specific (đúng yêu cầu tách biệt)**: roster (`gtc_roster_v1`,
+      `name/element/reserve/starting/power`) giữ nguyên 100%, không sửa 1 dòng nào của
+      `loadRosterFromStorage`/`saveRosterToStorage`/`migrateRosterMember`/`normalizePower`.
+      RunState là key + object hoàn toàn riêng — 2 hệ thống không đọc/ghi chéo nhau.
+      **Init cho run mới**: mọi roster member (có `name` hợp lệ) nhận `characterVigor = 2`;
+      `availableCharacters` = những người có `starting: true` nếu có ít nhất 1 người được đánh
+      dấu (đúng cờ "có sẵn từ đầu" Task 9.10 đã có sẵn trên roster), ngược lại lấy cả roster —
+      khớp đúng fallback `anyStartingFlag` mà `computeTeamPlan` đã dùng cho Act 1, để 2 phần
+      không mâu thuẫn nhau về "ai available lúc đầu run".
+      **Migration/default khi chưa có RunState**: `loadOrInitRunState(roster)` đọc
+      `gtc_run_state_v1`; nếu key chưa tồn tại (app cũ chưa từng có RunState) → tự tạo
+      `createInitialRunState(roster)`, persist ngay, trả về — không throw, không cần bước
+      migrate riêng vì đây là field hoàn toàn mới (không có "RunState version 0" nào để dịch từ
+      đó).
+      **Corrupt/invalid RunState**: JSON hỏng hoàn toàn, đúng JSON nhưng sai hình dạng (thiếu
+      field, version lạ, `characterVigor` âm/thập phân, `availableCharacters` không phải mảng
+      string), hoặc chính `localStorage.getItem` tự throw (bị vô hiệu hoá/sandbox) — tất cả đều
+      rơi về `createInitialRunState(roster)` mới, KHÔNG throw ra ngoài, và dữ liệu hỏng trong
+      storage được ghi đè bằng bản mới hợp lệ (không để rác cho lần load sau).
+      Test mới: `static/test-run-state.html` (đúng convention fixture cố định + PASS/FAIL) — 35
+      assertion: init (đủ vigor mỗi member, đúng available theo cờ starting, fallback khi không
+      ai gắn cờ, roster rỗng/undefined/member thiếu tên không crash); serialize/deserialize
+      round-trip + 8 dạng dữ liệu sai hình dạng đều trả `null`; persistence thật qua
+      `localStorage` (ghi/đọc lại đúng, không tạo mới đè lên cái đã lưu); new-run defaults khi
+      chưa từng lưu; roster thật (`gtc_roster_v1`) không hề bị đụng bởi bất kỳ thao tác RunState
+      nào, `loadRosterFromStorage` (Task 13) vẫn đọc đúng sau đó; app "cũ" (key RunState chưa
+      từng tồn tại) không throw; 5 kịch bản dữ liệu hỏng (JSON vỡ, sai hình dạng, vigor âm, storage
+      tự throw, và xác nhận bản hỏng bị ghi đè) đều tự phục hồi an toàn; tính xác định.
+      **Chạy thật bằng jsdom + `python -m http.server`** (đúng tiền lệ Task 13-18, không commit
+      `node_modules`/script runner vào repo): `test-run-state.html` **35/35 PASS**. Regression
+      toàn bộ suite frontend cũ: `test-roster.html` 31/31, `test-character-score.html` 31/31,
+      `test-team-composition.html` 36/36, `test-coach-recommendation.html` 20/20,
+      `test-error-state.html` 11/11 — không đổi hành vi cũ nào (không sửa bất kỳ hàm/test nào đã
+      có, chỉ thêm section mới). `test-app.html`/`test-team-plan.html` timeout trong runner jsdom
+      tự viết của phiên làm việc này ngay cả khi chạy lại với `app.js` gốc (git stash, chưa có
+      RunState) — xác nhận đây là hạn chế của runner (dùng real timers cho retry loop
+      `buildEnemyIconEl`), không phải regression do Task 19. `pytest tests/`: **55/55 pass**
+      (Task 19 thuần frontend, không đụng `app/*.py`).
+      **Chưa làm (đúng phạm vi Phase 2.1, để dành Phase 2.2)**: KHÔNG có logic trừ Vigor/chuyển
+      Act nào — `currentAct`/`characterVigor`/`availableCharacters` mới chỉ là state lưu được,
+      chưa được cập nhật bởi hành động nào của người chơi và chưa được UI nào đọc/hiển thị.
+      KHÔNG wire vào `computeTeamPlan`/`computeCharacterScore`/`computeTeamComposition`/
+      `refreshRosterUi` — 3 hàm đó vẫn dùng nguyên `CURRENT_ACT_INDEX = 0` cũ, hoàn toàn không
+      biết RunState tồn tại.
+      **Giới hạn cần biết**: (1) `RUN_STATE_DEFAULT_VIGOR = 2` là cùng con số
+      `computeTeamPlan` đã hardcode (Task 9.7, "chưa verify qua wiki chính thức" — xem Known Bug
+      phía dưới) — nếu con số đó sai, cả 2 chỗ cần sửa cùng lúc; (2) chưa có cách nào cho người
+      chơi cập nhật `availableCharacters` khi có Companion Event mới trong run (roster vẫn tĩnh)
+      — để dành đúng phạm vi phase sau; (3) `currentAct` là số nguyên tự do (0, 1, 2...), chưa có
+      validation nào so với số Act thật của mùa hiện tại (vd không chặn `currentAct = 999`) — vì
+      RunState được tạo độc lập với dữ liệu Theater đã fetch (`lastActs`), việc đối chiếu 2 nguồn
+      dữ liệu này thuộc phạm vi khi RunState thực sự được wire vào UI (Phase 2.2+).
+
+- [x] **Task 20 (Phase 2.2) — Current Act + Vigor tracking**. Wire RunState (Task 19) vào Coach:
+      thay proxy `CURRENT_ACT_INDEX = 0` cố định bằng `RunState.currentAct` thật, thêm UI chọn
+      Act, thêm Vigor tracking + hành động tường minh sau Combat Event, và xử lý nhân vật hết
+      Vigor. KHÔNG đụng `computeTeamPlan` (season-wide simulation riêng, ngoài phạm vi — xem
+      module comment Task 9.7/14), KHÔNG event history, KHÔNG boon tracking, KHÔNG simulation,
+      KHÔNG AI/LLM, KHÔNG backend.
+      **1. `CURRENT_ACT_INDEX` -> `RunState.currentAct`**: đổi tên hằng số cũ thành
+      `DEFAULT_CURRENT_ACT_INDEX = 0` (chỉ còn là default-param khi không có RunState, KHÔNG còn
+      là giá trị cố định). `computeCurrentActRelevance`, `computeFutureBossValue`,
+      `computeOpportunityCost`, `computeCharacterScore`, `computeRosterScores`,
+      `computeTeamComposition` đều thêm tham số `currentActIndex` (mặc định
+      `DEFAULT_CURRENT_ACT_INDEX`) — không truyền gì = y nguyên hành vi Phase 1 (đã test riêng,
+      xem mục 7 "Phase 1 behavior" bên dưới). "Future" đổi nghĩa từ `idx !== CURRENT_ACT_INDEX`
+      thành `idx > currentActIndex`: khi `currentActIndex` luôn là 0 (Phase 1) hai cách này tương
+      đương (không có gì đứng trước index 0), nhưng với vị trí thật di chuyển được, 1 Act Boss đã
+      chơi qua (idx <= currentActIndex) phải NGỪNG tính là "nhu cầu tương lai" — đây là phần hoàn
+      thiện đúng ý "Act-awareness" của phase này, không phải sửa lại trọng số/luật quyết định
+      KEEP/SAFE_TO_SPEND nào (những cái đó giữ nguyên 100%).
+      **2. Chọn Act hiện tại**: `<select id="run-state-act-select">` trong section mới
+      `#run-state-panel` (`static/index.html`, giữa `.roster-panel` và `.coach-panel`) — mỗi
+      option ứng với 1 phần tử `getPlannableActs()`. Đổi lựa chọn gọi `setCurrentAct(runState,
+      idx)` (pure, trả RunState mới, từ chối `actIndex` không phải integer >= 0 và giữ nguyên
+      RunState cũ thay vì đoán/clamp) rồi persist qua `saveRunStateToStorage` + `refreshRosterUi()`.
+      **3-4. Coach dùng currentAct thật + Vigor tracking**: `refreshRosterUi()` giờ đọc
+      `runState.currentAct` (thay vì hardcode 0) và build `vigorByName` (từ
+      `buildVigorByName(runState, roster)`, dùng `getCharacterVigor` để fallback
+      `RUN_STATE_DEFAULT_VIGOR` cho nhân vật chưa từng được RunState track) truyền vào
+      `computeTeamComposition` — tự động lan ra current Act relevance, future Boss value,
+      CharacterScore, KEEP/SAFE_TO_SPEND, CORE/SUPPORT/FILLER vì tất cả đi qua cùng 1 tham số.
+      **5. Hành động cập nhật Vigor sau Combat Event**: nút "Ghi nhận Combat Event" trong
+      `#run-state-panel` — bấm gọi `applyCombatEventVigor(runState, teamNames)` với `teamNames`
+      = đúng danh sách CORE+SUPPORT+FILLER đang được gợi ý lúc đó, rồi persist. Đây là hàm DUY
+      NHẤT trong toàn app được phép trừ Vigor.
+      **6. Vigor không bao giờ âm**: `applyCombatEventVigor` dùng `Math.max(0, before - 1)` cho
+      từng nhân vật trong team (dedupe tên trùng, seed `RUN_STATE_DEFAULT_VIGOR` cho tên chưa có
+      entry) — gọi lặp lại trên nhân vật đã 0 Vigor là no-op an toàn, không throw, không âm.
+      **7. Nhân vật hết Vigor**: `computeTeamComposition(acts, roster, currentActIndex,
+      vigorByName)` lọc `pool` loại nhân vật có `vigorByName[name] <= 0` khỏi toàn bộ vòng chọn
+      CORE/SUPPORT/FILLER (không bao giờ được chọn, kể cả làm fallback), rồi liệt kê riêng ở
+      field mới `unavailable` (tách biệt hẳn `keptForFuture`/`unused` — lý do khác nhau: "hết
+      Vigor, không dùng được" chứ không phải "không cần"/"giữ lại"). `vigorByName = null`
+      (mặc định, không truyền) = không ai bị loại, đúng hành vi Phase 1 cũ. Tên không có trong
+      `vigorByName` (nhân vật mới thêm giữa run) KHÔNG bị coi là hết Vigor. `renderCoachRecommendation`
+      (`static/app.js`) + `.coach-panel` (`static/style.css`) thêm 1 section mới hiển thị
+      `unavailable` khi có.
+      **8. Không tự động trừ Vigor**: `refreshRosterUi()`/`computeTeamComposition`/
+      `renderCoachRecommendation`/`renderRunStatePanel` chỉ ĐỌC `runState.characterVigor`, không
+      hàm nào trong luồng render gọi `applyCombatEventVigor` — chỉ callback `onRecordCombatEvent`
+      của nút bấm mới gọi.
+      **9. Persist qua RunState (Task 19)**: mọi thay đổi (`setCurrentAct`, `applyCombatEventVigor`)
+      đi qua `saveRunStateToStorage` (localStorage key `gtc_run_state_v1` sẵn có) — không thêm
+      key/schema mới, `RUN_STATE_VERSION`/`isValidRunState` giữ nguyên (schema Phase 2.1 đã đủ
+      chỗ cho `currentAct`/`characterVigor`, không cần đổi shape).
+      **File thay đổi**: `static/app.js` (đổi tên hằng số + thêm tham số cho 6 hàm Task 14/15;
+      thêm `getCharacterVigor`/`buildVigorByName`/`setCurrentAct`/`applyCombatEventVigor`/
+      `renderRunStatePanel`; wire `runState` global + `refreshRosterUi()`; thêm section
+      `unavailable` vào `renderCoachRecommendation`), `static/index.html` (thêm
+      `#run-state-panel`), `static/style.css` (CSS cho `.run-state-panel` + con của nó), test
+      mới `static/test-current-act-vigor.html`.
+      **Test mới**: `static/test-current-act-vigor.html` — 56 assertion: `setCurrentAct` (đổi
+      đúng, pure/không mutate, từ chối index âm/thập phân/string, chấp nhận set lại về 0, xử lý
+      runState null); Coach dùng currentAct thật (cùng nhân vật, `currentActIndex` khác nhau ->
+      `currentRelevance`/`futureBossValue`/`actName`/CORE khác nhau đúng, Act Boss đã qua ngừng
+      tính "future"); Phase 1 regression (gọi không truyền `currentActIndex` === gọi tường minh
+      với 0, `unavailable` mặc định rỗng); Vigor giảm đúng (trừ đúng 1/team, không đụng người
+      ngoài team, pure, dedupe tên trùng, seed tên mới, no-op an toàn với input rác/runState
+      null); Vigor không bao giờ âm (7 lần trừ liên tiếp trên Vigor=2 vẫn dừng ở 0,
+      `isValidRunState` vẫn true); nhân vật hết Vigor bị loại đúng khỏi CORE dù là ứng viên duy
+      nhất, không lọt vào SUPPORT/FILLER/keptForFuture/unused, xuất hiện đúng ở `unavailable`,
+      ranh giới đúng (còn 1 Vigor vẫn dùng được, tên thiếu trong map không bị coi là hết);
+      `getCharacterVigor`/`buildVigorByName`; RunState persist qua localStorage thật sau khi đổi
+      Act + trừ Vigor (giả lập tải lại trang) + round-trip serialize/deserialize; smoke test DOM
+      cho `renderRunStatePanel` (số option, option đang chọn, đổi Act gọi đúng callback, Vigor
+      chip + class `--empty` đúng, nút Combat Event enable/disable đúng, gọi đúng callback với
+      team, runState null không crash).
+      **Chạy thật bằng jsdom (Node, script `app.js` inline thay vì fetch qua HTTP để tránh phụ
+      thuộc resource loader) + `python -m http.server`**: `test-current-act-vigor.html`
+      **56/56 PASS**. Regression toàn bộ suite frontend cũ — không sửa assertion nào đã có, chỉ
+      thêm tham số/field mới có default tương thích ngược: `test-app.html` 12/12, `test-team-plan.html`
+      27/27, `test-roster.html` 31/31, `test-character-score.html` 31/31,
+      `test-team-composition.html` 36/36, `test-coach-recommendation.html` 20/20,
+      `test-error-state.html` 11/11, `test-run-state.html` 35/35. **Tổng frontend: 259/259
+      PASS.** `pytest tests/`: **55/55 pass** (Task 20 thuần frontend, không đụng `app/*.py`).
+      **Giới hạn còn lại** (đúng phạm vi, để dành phase sau): (1) `availableCharacters` (Companion
+      Event unlock) từ Phase 2.1 vẫn KHÔNG được wire vào composition — chỉ Vigor mới lọc pool,
+      chưa lọc theo "đã unlock trong run này chưa"; roster member không có trong roster hiện tại
+      không tự đồng bộ vào/ra `characterVigor` khi roster đổi (thêm/xoá nhân vật) — chỉ
+      `getCharacterVigor`/`applyCombatEventVigor` fallback mặc định khi thiếu entry, không có
+      migration chủ động; (2) `currentAct` vẫn không validate so với số Act thật của mùa đã fetch
+      (chọn 1 index vượt quá `plannableActs.length` vẫn được `setCurrentAct` chấp nhận, chỉ UI
+      `<select>` không có option tương ứng để chọn) — như Task 19 đã ghi, cần dữ liệu Theater đã
+      fetch mới đối chiếu được; (3) CORE pass vẫn là thuật toán tham lam cũ (Task 17), Vigor chỉ
+      thu hẹp candidate pool trước khi thuật toán đó chạy, không đổi cách nó chọn; (4) không có
+      event history/log Combat Event nào đã ghi nhận (đúng yêu cầu "không thêm event history" của
+      phase này) — người chơi tự chịu trách nhiệm không bấm "Ghi nhận Combat Event" 2 lần cho
+      cùng 1 Act.
+
 - Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (32 test) đều pass offline.
   Lưu ý dài hạn: `theater_collector.py` parse wikitext seasonal — mùa sau wiki có thể đổi cấu
   trúc `{{Domain Enemies}}` và làm gãy parser; khi đó cần re-test thủ công Task 2 + curl thật
@@ -705,6 +870,13 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
   `computeTeamPlan()`) trong `static/app.js`.
 
 ## Decisions
+
+- **Task 19 — RunState là key `localStorage` RIÊNG (`gtc_run_state_v1`), không gộp vào roster**:
+  đúng yêu cầu tách permanent (roster: ownership/power) khỏi run-specific (currentAct/Vigor/
+  available cast). Không có bước "migrate roster sang RunState" vì đây là 2 khái niệm khác nhau,
+  không phải phiên bản cũ/mới của cùng 1 dữ liệu. Không có "version cũ" nào để migrate RunState
+  từ đó (feature hoàn toàn mới) — dữ liệu thiếu hoặc sai hình dạng đều xử lý bằng cách tạo
+  RunState mới từ roster hiện tại, không cố gắng đoán/phục hồi từng field riêng lẻ.
 
 - **Phạm vi**: chỉ tách enemy-warning thuần theo quái, **không** mở rộng cá nhân hoá theo
   roster/đội hình người dùng (đã hỏi và chốt).

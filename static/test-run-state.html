@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2.1 — test RunState (init, serialize, persist, migration/default, corrupt data)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Phase 2.1 — Test RunState (fixture cố định, không đụng localStorage thật của trình duyệt)</h1>
+  <div id="results"></div>
+
+  <!-- app.js as a classic script exposes createInitialRunState/serializeRunState/
+       deserializeRunState/saveRunStateToStorage/loadOrInitRunState/isValidRunState
+       at top-level scope. This page has no #btn-refresh, so the DOM auto-wire
+       block at the bottom of app.js stays inert here — same convention as
+       test-app.html/test-team-plan.html/test-roster.html. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    // Namespaced key so this test never touches a real saved run state if
+    // this page is ever opened in a browser that also has the real app
+    // open on the same origin (same precaution as test-roster.html).
+    const REAL_KEY = "gtc_run_state_v1";
+
+    function withRealKeyBackedUp(fn) {
+      const backup = window.localStorage.getItem(REAL_KEY);
+      try {
+        window.localStorage.removeItem(REAL_KEY);
+        fn();
+      } finally {
+        if (backup === null) window.localStorage.removeItem(REAL_KEY);
+        else window.localStorage.setItem(REAL_KEY, backup);
+      }
+    }
+
+    // ---- 1. RunState initialization (createInitialRunState) ----
+    {
+      const roster = [
+        { name: "A", element: "Pyro", reserve: false, starting: true, power: 4 },
+        { name: "B", element: "Hydro", reserve: true, starting: false, power: 3 },
+        { name: "C", element: "Electro", reserve: false, starting: true, power: 5 },
+      ];
+      const rs = createInitialRunState(roster);
+      report("createInitialRunState: version = RUN_STATE_VERSION", rs.version === RUN_STATE_VERSION);
+      report("createInitialRunState: currentAct khởi tạo = 0", rs.currentAct === 0);
+      report(
+        "createInitialRunState: characterVigor có đủ 3 member, mỗi người = RUN_STATE_DEFAULT_VIGOR (2)",
+        rs.characterVigor.A === RUN_STATE_DEFAULT_VIGOR &&
+          rs.characterVigor.B === RUN_STATE_DEFAULT_VIGOR &&
+          rs.characterVigor.C === RUN_STATE_DEFAULT_VIGOR,
+        JSON.stringify(rs.characterVigor)
+      );
+      report(
+        "createInitialRunState: availableCharacters chỉ gồm member có starting=true khi có ít nhất 1 người được đánh dấu",
+        rs.availableCharacters.length === 2 &&
+          rs.availableCharacters.includes("A") &&
+          rs.availableCharacters.includes("C") &&
+          !rs.availableCharacters.includes("B"),
+        JSON.stringify(rs.availableCharacters)
+      );
+    }
+
+    // ---- 1b. createInitialRunState: no one flagged `starting` -> whole roster available ----
+    // (mirrors computeTeamPlan's own anyStartingFlag fallback)
+    {
+      const roster = [
+        { name: "X", element: "Anemo", reserve: false, starting: false, power: 3 },
+        { name: "Y", element: "Geo", reserve: false, starting: false, power: 3 },
+      ];
+      const rs = createInitialRunState(roster);
+      report(
+        "createInitialRunState: không ai đánh dấu 'starting' -> toàn bộ roster available (khớp fallback của computeTeamPlan)",
+        rs.availableCharacters.length === 2 && rs.availableCharacters.includes("X") && rs.availableCharacters.includes("Y"),
+        JSON.stringify(rs.availableCharacters)
+      );
+    }
+
+    // ---- 1c. createInitialRunState: empty/undefined roster, or members missing `name` ----
+    {
+      const rsEmpty = createInitialRunState([]);
+      report(
+        "createInitialRunState: roster rỗng -> characterVigor/availableCharacters rỗng, không crash",
+        Object.keys(rsEmpty.characterVigor).length === 0 && rsEmpty.availableCharacters.length === 0
+      );
+      const rsUndefined = createInitialRunState(undefined);
+      report(
+        "createInitialRunState: roster undefined -> vẫn trả RunState hợp lệ (rỗng), không throw",
+        rsUndefined.version === RUN_STATE_VERSION && Array.isArray(rsUndefined.availableCharacters)
+      );
+      const rsMissingName = createInitialRunState([{ element: "Pyro", starting: true }, { name: "", element: "Hydro" }]);
+      report(
+        "createInitialRunState: member thiếu/rỗng `name` bị bỏ qua, không tạo entry rác",
+        Object.keys(rsMissingName.characterVigor).length === 0
+      );
+    }
+
+    // ---- 2. Serialization / deserialization round-trip ----
+    {
+      const roster = [{ name: "A", element: "Pyro", starting: true, power: 4 }];
+      const rs = createInitialRunState(roster);
+      const json = serializeRunState(rs);
+      report("serializeRunState: trả về chuỗi JSON hợp lệ", typeof json === "string" && json.length > 0);
+      const back = deserializeRunState(json);
+      report(
+        "deserializeRunState: round-trip serialize->deserialize ra đúng dữ liệu ban đầu",
+        JSON.stringify(back) === JSON.stringify(rs),
+        JSON.stringify(back)
+      );
+    }
+
+    // ---- 2b. deserializeRunState: invalid JSON / wrong shape -> null, never throws ----
+    {
+      let threw = false;
+      let result;
+      try {
+        result = deserializeRunState("{not valid json");
+      } catch (_) {
+        threw = true;
+      }
+      report("deserializeRunState: JSON hỏng hoàn toàn -> null, không throw", !threw && result === null);
+
+      report(
+        "deserializeRunState: JSON hợp lệ nhưng thiếu field bắt buộc -> null",
+        deserializeRunState(JSON.stringify({ version: 1 })) === null
+      );
+      report(
+        "deserializeRunState: version sai (vd 99, chưa từng tồn tại) -> null",
+        deserializeRunState(JSON.stringify({ version: 99, currentAct: 0, characterVigor: {}, availableCharacters: [] })) === null
+      );
+      report(
+        "deserializeRunState: characterVigor chứa số âm -> null (không phải Vigor hợp lệ)",
+        deserializeRunState(
+          JSON.stringify({ version: RUN_STATE_VERSION, currentAct: 0, characterVigor: { A: -1 }, availableCharacters: [] })
+        ) === null
+      );
+      report(
+        "deserializeRunState: characterVigor chứa số thập phân -> null",
+        deserializeRunState(
+          JSON.stringify({ version: RUN_STATE_VERSION, currentAct: 0, characterVigor: { A: 1.5 }, availableCharacters: [] })
+        ) === null
+      );
+      report(
+        "deserializeRunState: currentAct âm -> null",
+        deserializeRunState(
+          JSON.stringify({ version: RUN_STATE_VERSION, currentAct: -1, characterVigor: {}, availableCharacters: [] })
+        ) === null
+      );
+      report(
+        "deserializeRunState: availableCharacters không phải mảng string -> null",
+        deserializeRunState(
+          JSON.stringify({ version: RUN_STATE_VERSION, currentAct: 0, characterVigor: {}, availableCharacters: [1, 2] })
+        ) === null
+      );
+      report(
+        "deserializeRunState: JSON là mảng (không phải object) -> null",
+        deserializeRunState(JSON.stringify([1, 2, 3])) === null
+      );
+      report(
+        "deserializeRunState: RunState hợp lệ đầy đủ -> parse đúng, không phải null",
+        deserializeRunState(
+          JSON.stringify({ version: RUN_STATE_VERSION, currentAct: 2, characterVigor: { A: 1 }, availableCharacters: ["A"] })
+        ) !== null
+      );
+    }
+
+    // ---- 3. Persistence (saveRunStateToStorage / loadOrInitRunState against real localStorage) ----
+    withRealKeyBackedUp(() => {
+      const roster = [
+        { name: "A", element: "Pyro", starting: true, power: 4 },
+        { name: "B", element: "Hydro", starting: false, power: 3 },
+      ];
+      const rs = createInitialRunState(roster);
+      rs.currentAct = 2;
+      rs.characterVigor.A = 1;
+      const saved = saveRunStateToStorage(rs);
+      report("saveRunStateToStorage: ghi thành công trả về true", saved === true);
+
+      const rawStored = window.localStorage.getItem(REAL_KEY);
+      report(
+        "saveRunStateToStorage: dữ liệu thật sự nằm trong localStorage dưới đúng key",
+        rawStored !== null && JSON.parse(rawStored).currentAct === 2
+      );
+
+      const loaded = loadOrInitRunState(roster);
+      report(
+        "loadOrInitRunState: đọc lại đúng RunState vừa lưu (không tạo mới đè lên)",
+        loaded.currentAct === 2 && loaded.characterVigor.A === 1,
+        JSON.stringify(loaded)
+      );
+    });
+
+    // ---- 4. New-run defaults: loadOrInitRunState with nothing saved yet ----
+    withRealKeyBackedUp(() => {
+      report(
+        "Chưa từng lưu gì (key không tồn tại) trước khi test",
+        window.localStorage.getItem(REAL_KEY) === null
+      );
+      const roster = [
+        { name: "A", element: "Pyro", starting: true, power: 4 },
+        { name: "B", element: "Hydro", starting: false, power: 3 },
+      ];
+      const rs = loadOrInitRunState(roster);
+      report(
+        "loadOrInitRunState: chưa có RunState nào -> tạo mới đúng default (currentAct=0, Vigor mặc định, chỉ starting cast available)",
+        rs.currentAct === 0 &&
+          rs.characterVigor.A === RUN_STATE_DEFAULT_VIGOR &&
+          rs.characterVigor.B === RUN_STATE_DEFAULT_VIGOR &&
+          rs.availableCharacters.length === 1 &&
+          rs.availableCharacters[0] === "A",
+        JSON.stringify(rs)
+      );
+      report(
+        "loadOrInitRunState: RunState mới tạo được PERSIST luôn (không chỉ trả về in-memory)",
+        window.localStorage.getItem(REAL_KEY) !== null
+      );
+      const loadedAgain = loadOrInitRunState(roster);
+      report(
+        "Gọi lại lần 2 (đã có RunState) -> đọc lại đúng cái vừa persist, không tạo mới đè",
+        JSON.stringify(loadedAgain) === JSON.stringify(rs)
+      );
+    });
+
+    // ---- 5. Existing roster remains intact (RunState never touches gtc_roster_v1) ----
+    withRealKeyBackedUp(() => {
+      const rosterBackup = window.localStorage.getItem("gtc_roster_v1");
+      try {
+        const fixedRoster = JSON.stringify([
+          { name: "Roster thật", element: "Dendro", reserve: true, starting: true, power: 5 },
+        ]);
+        window.localStorage.setItem("gtc_roster_v1", fixedRoster);
+
+        const roster = JSON.parse(fixedRoster);
+        // Exercise the full RunState flow (create, save, load, and even a
+        // fresh default re-creation) — none of it should touch gtc_roster_v1.
+        loadOrInitRunState(roster);
+        saveRunStateToStorage(createInitialRunState(roster));
+        window.localStorage.removeItem(REAL_KEY);
+        loadOrInitRunState(roster);
+
+        report(
+          "gtc_roster_v1 không hề bị đổi bởi bất kỳ thao tác RunState nào ở trên",
+          window.localStorage.getItem("gtc_roster_v1") === fixedRoster
+        );
+        const rosterStillLoads = loadRosterFromStorage();
+        report(
+          "loadRosterFromStorage() (Task 13) vẫn đọc đúng roster thật sau khi RunState đã chạy",
+          rosterStillLoads.length === 1 && rosterStillLoads[0].name === "Roster thật" && rosterStillLoads[0].power === 5,
+          JSON.stringify(rosterStillLoads)
+        );
+      } finally {
+        if (rosterBackup === null) window.localStorage.removeItem("gtc_roster_v1");
+        else window.localStorage.setItem("gtc_roster_v1", rosterBackup);
+      }
+    });
+
+    // ---- 6. Old saved data without RunState still works (key never existed) ----
+    withRealKeyBackedUp(() => {
+      window.localStorage.removeItem(REAL_KEY);
+      let threw = false;
+      let rs = null;
+      try {
+        rs = loadOrInitRunState([{ name: "A", element: "Pyro", starting: true, power: 3 }]);
+      } catch (_) {
+        threw = true;
+      }
+      report(
+        "App 'cũ' (chưa từng có RunState, key chưa từng tồn tại) -> loadOrInitRunState không throw, trả về RunState hợp lệ",
+        !threw && rs !== null && isValidRunState(rs)
+      );
+    });
+
+    // ---- 7. Invalid/corrupt RunState handled safely ----
+    withRealKeyBackedUp(() => {
+      const roster = [{ name: "A", element: "Pyro", starting: true, power: 3 }];
+
+      // 7a. Completely broken JSON string.
+      window.localStorage.setItem(REAL_KEY, "{this is not json at all");
+      let threw = false;
+      let rs;
+      try {
+        rs = loadOrInitRunState(roster);
+      } catch (_) {
+        threw = true;
+      }
+      report(
+        "7a. JSON hỏng hoàn toàn trong localStorage -> loadOrInitRunState không throw, tự tạo RunState mới hợp lệ",
+        !threw && isValidRunState(rs)
+      );
+
+      // 7b. Valid JSON, wrong shape (old/foreign data accidentally under this key).
+      window.localStorage.setItem(REAL_KEY, JSON.stringify({ foo: "bar" }));
+      const rs2 = loadOrInitRunState(roster);
+      report("7b. JSON hợp lệ nhưng sai hình dạng -> vẫn tự phục hồi về RunState mới hợp lệ", isValidRunState(rs2));
+
+      // 7c. Right shape, corrupted values (negative vigor).
+      window.localStorage.setItem(
+        REAL_KEY,
+        JSON.stringify({ version: RUN_STATE_VERSION, currentAct: 0, characterVigor: { A: -5 }, availableCharacters: ["A"] })
+      );
+      const rs3 = loadOrInitRunState(roster);
+      report(
+        "7c. characterVigor có giá trị âm (dữ liệu hỏng) -> không tin dữ liệu cũ, tạo lại RunState mới hợp lệ",
+        isValidRunState(rs3) && rs3.characterVigor.A === RUN_STATE_DEFAULT_VIGOR
+      );
+
+      // 7d. Corrupt data gets OVERWRITTEN in storage with the fresh default
+      // (not left corrupt for next time).
+      window.localStorage.setItem(REAL_KEY, "still not json{{{");
+      loadOrInitRunState(roster);
+      const afterRepair = window.localStorage.getItem(REAL_KEY);
+      let repaired = null;
+      try {
+        repaired = JSON.parse(afterRepair);
+      } catch (_) {
+        /* left as null -> fails next assertion, which is the point */
+      }
+      report(
+        "7d. Sau khi tự phục hồi, localStorage được GHI ĐÈ bằng RunState mới hợp lệ (không còn để rác cho lần sau)",
+        repaired !== null && isValidRunState(repaired)
+      );
+
+      // 7e. localStorage throwing on getItem (e.g. disabled/sandboxed) must
+      // not crash the caller either.
+      const realGetItem = window.localStorage.getItem.bind(window.localStorage);
+      window.localStorage.getItem = () => {
+        throw new Error("boom");
+      };
+      let threwOnStorageFailure = false;
+      let rs4 = null;
+      try {
+        rs4 = loadOrInitRunState(roster);
+      } catch (_) {
+        threwOnStorageFailure = true;
+      }
+      window.localStorage.getItem = realGetItem;
+      report(
+        "7e. localStorage.getItem tự throw (bị vô hiệu hoá/sandbox) -> vẫn không throw ra ngoài, trả về RunState in-memory hợp lệ",
+        !threwOnStorageFailure && rs4 !== null && isValidRunState(rs4)
+      );
+    });
+
+    // ---- 8. Determinism: same roster -> same shape of fresh RunState ----
+    {
+      const roster = [
+        { name: "A", element: "Pyro", starting: true, power: 4 },
+        { name: "B", element: "Hydro", starting: true, power: 2 },
+      ];
+      const rs1 = createInitialRunState(roster);
+      const rs2 = createInitialRunState(roster);
+      report(
+        "createInitialRunState: gọi lại 2 lần với cùng roster ra cùng kết quả (xác định)",
+        JSON.stringify(rs1) === JSON.stringify(rs2)
+      );
+    }
+
+    const allPass = resultsEl.querySelectorAll(".fail").length === 0;
+    const summary = document.createElement("h2");
+    summary.textContent = allPass ? "✅ TẤT CẢ PASS" : "❌ CÓ TEST FAIL";
+    summary.style.color = allPass ? "#0a7a2f" : "#b00020";
+    resultsEl.prepend(summary);
+    window.__testsDone = true;
+  </script>
+</body>
+</html>

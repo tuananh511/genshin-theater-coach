@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2.2 — test Current Act + Vigor tracking (setCurrentAct, applyCombatEventVigor, exhausted characters, persistence)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Phase 2.2 — Test Current Act + Vigor tracking (fixture cố định, không đụng localStorage thật của trình duyệt trừ khi có backup)</h1>
+  <div id="results"></div>
+
+  <!-- app.js as a classic script exposes setCurrentAct/applyCombatEventVigor/
+       getCharacterVigor/buildVigorByName/computeCharacterScore/
+       computeTeamComposition/getPlannableActs etc at top-level scope. This
+       page has no #btn-refresh, so the DOM auto-wire block at the bottom of
+       app.js stays inert here — same convention as test-run-state.html /
+       test-character-score.html / test-team-composition.html. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    /** Same fixture helper shape as test-character-score.html's act(). */
+    function act(name, advantage, battleNames = ["B0"]) {
+      return {
+        act_name: name,
+        battles: battleNames.map((battle_name) => ({
+          battle_name,
+          variants: [{ variant_index: 1, advantage }],
+        })),
+      };
+    }
+
+    const REAL_KEY = "gtc_run_state_v1";
+    function withRealKeyBackedUp(fn) {
+      const backup = window.localStorage.getItem(REAL_KEY);
+      try {
+        window.localStorage.removeItem(REAL_KEY);
+        fn();
+      } finally {
+        if (backup === null) window.localStorage.removeItem(REAL_KEY);
+        else window.localStorage.setItem(REAL_KEY, backup);
+      }
+    }
+
+    // =========================================================================
+    // 1) setCurrentAct — current Act changes correctly
+    // =========================================================================
+    {
+      const roster = [{ name: "A", element: "Pyro", starting: true, power: 4 }];
+      const rs0 = createInitialRunState(roster);
+      report("Sanity: RunState mới bắt đầu ở currentAct = 0", rs0.currentAct === 0);
+
+      const rs1 = setCurrentAct(rs0, 2);
+      report("setCurrentAct: đổi currentAct sang giá trị hợp lệ mới", rs1.currentAct === 2, JSON.stringify(rs1));
+      report(
+        "setCurrentAct: pure — RunState gốc KHÔNG bị mutate",
+        rs0.currentAct === 0,
+        `rs0.currentAct=${rs0.currentAct}`
+      );
+      report("setCurrentAct: trả về OBJECT MỚI, không phải cùng reference", rs1 !== rs0);
+
+      const rsInvalidNeg = setCurrentAct(rs1, -1);
+      report(
+        "setCurrentAct: actIndex âm -> bị từ chối, RunState không đổi",
+        rsInvalidNeg === rs1 && rsInvalidNeg.currentAct === 2
+      );
+      const rsInvalidFloat = setCurrentAct(rs1, 1.5);
+      report(
+        "setCurrentAct: actIndex không phải số nguyên -> bị từ chối, RunState không đổi",
+        rsInvalidFloat === rs1 && rsInvalidFloat.currentAct === 2
+      );
+      const rsInvalidStr = setCurrentAct(rs1, "3");
+      report(
+        "setCurrentAct: actIndex là string -> bị từ chối (không ép kiểu ngầm)",
+        rsInvalidStr === rs1 && rsInvalidStr.currentAct === 2
+      );
+      const rsZero = setCurrentAct(rs1, 0);
+      report("setCurrentAct: có thể set lại về 0 (Act đầu tiên) hợp lệ", rsZero.currentAct === 0);
+      report(
+        "setCurrentAct: runState null/undefined -> trả về chính nó, không throw",
+        setCurrentAct(null, 1) === null && setCurrentAct(undefined, 1) === undefined
+      );
+    }
+
+    // =========================================================================
+    // 2) Coach dùng currentAct thật thay vì luôn là Act 1 (Task 14 CharacterScore)
+    // =========================================================================
+    {
+      const acts = [act("Act 1", "Hydro"), act("Act 2", "Pyro characters have an advantage"), act("Act 3", "Cryo characters have an advantage")]; // Act 3 = Boss
+      const roster = [
+        { name: "PyroChar", element: "Pyro", power: 3 },
+        { name: "HydroChar", element: "Hydro", power: 3 },
+        { name: "CryoChar", element: "Cryo", power: 3 },
+      ];
+      const pyro = roster[0];
+
+      const atAct1 = computeCharacterScore(pyro, roster, acts, 0);
+      report(
+        "currentActIndex=0: Pyro KHÔNG khớp lợi thế Act 1 (Act 1 muốn Hydro)",
+        atAct1.currentRelevance.matches === false,
+        JSON.stringify(atAct1.currentRelevance)
+      );
+
+      const atAct2 = computeCharacterScore(pyro, roster, acts, 1);
+      report(
+        "currentActIndex=1: Coach chuyển sang dùng Act 2 làm 'hiện tại' -> Pyro khớp lợi thế",
+        atAct2.currentRelevance.matches === true,
+        JSON.stringify(atAct2.currentRelevance)
+      );
+      report(
+        "Cùng 1 nhân vật, currentActIndex khác nhau -> currentRelevance khác nhau (không còn cố định ở Act 1)",
+        JSON.stringify(atAct1.currentRelevance) !== JSON.stringify(atAct2.currentRelevance)
+      );
+
+      // Future Boss value: Act 3 (Cryo, Boss) is only "future" while currentAct
+      // is BEFORE it — once the player has moved onto/past Act 3, it must stop
+      // counting as a future need.
+      const cryo = roster[2];
+      const futureAtAct1 = computeFutureBossValue(cryo, getPlannableActs(acts), 0);
+      report(
+        "computeFutureBossValue: Act 3 Boss vẫn tính là 'future' khi currentAct=0 (Act 1)",
+        futureAtAct1 === BOSS_VALUE_WEIGHT,
+        futureAtAct1
+      );
+      const futureAtAct3 = computeFutureBossValue(cryo, getPlannableActs(acts), 2);
+      report(
+        "computeFutureBossValue: currentAct=2 (đã ở/qua Act 3) -> Act 3 không còn là 'future' nữa (=0)",
+        futureAtAct3 === 0,
+        futureAtAct3
+      );
+
+      const compositionAct1 = computeTeamComposition(acts, roster, 0);
+      report(
+        "computeTeamComposition: currentActIndex=0 -> actName = 'Act 1'",
+        compositionAct1.actName === "Act 1",
+        compositionAct1.actName
+      );
+      const compositionAct2 = computeTeamComposition(acts, roster, 1);
+      report(
+        "computeTeamComposition: currentActIndex=1 -> actName = 'Act 2' (không còn cố định Act 1)",
+        compositionAct2.actName === "Act 2",
+        compositionAct2.actName
+      );
+      report(
+        "computeTeamComposition: CORE của Act 2 chọn đúng PyroChar (khớp lợi thế Act 2)",
+        compositionAct2.core.some((m) => m.name === "PyroChar"),
+        JSON.stringify(compositionAct2.core)
+      );
+    }
+
+    // =========================================================================
+    // 3) Phase 1 behavior still passes when currentAct = first Act (default
+    //    param omitted must be IDENTICAL to explicitly passing 0)
+    // =========================================================================
+    {
+      const acts = [act("Act 1", "Hydro"), act("Act 3", "Pyro characters have an advantage")];
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5 },
+        { name: "Filler", element: "Hydro", power: 2 },
+      ];
+      const withDefault = computeCharacterScore(roster[0], roster, acts);
+      const withExplicitZero = computeCharacterScore(roster[0], roster, acts, 0);
+      report(
+        "computeCharacterScore: gọi không truyền currentActIndex === gọi với currentActIndex=0 (Phase 1 y nguyên)",
+        JSON.stringify(withDefault) === JSON.stringify(withExplicitZero),
+        JSON.stringify(withDefault)
+      );
+
+      const compDefault = computeTeamComposition(acts, roster);
+      const compExplicitZero = computeTeamComposition(acts, roster, 0);
+      report(
+        "computeTeamComposition: gọi không truyền currentActIndex === gọi với currentActIndex=0",
+        JSON.stringify(compDefault) === JSON.stringify(compExplicitZero),
+        JSON.stringify(compDefault)
+      );
+      report(
+        "computeTeamComposition: field 'unavailable' mới luôn có mặt và rỗng khi không truyền vigorByName",
+        Array.isArray(compDefault.unavailable) && compDefault.unavailable.length === 0
+      );
+    }
+
+    // =========================================================================
+    // 4) Vigor decreases correctly (applyCombatEventVigor)
+    // =========================================================================
+    {
+      const roster = [
+        { name: "A", element: "Pyro", starting: true, power: 4 },
+        { name: "B", element: "Hydro", starting: true, power: 3 },
+        { name: "C", element: "Cryo", starting: true, power: 3 },
+      ];
+      const rs0 = createInitialRunState(roster);
+      report("Sanity: mỗi nhân vật khởi đầu với RUN_STATE_DEFAULT_VIGOR", rs0.characterVigor.A === RUN_STATE_DEFAULT_VIGOR);
+
+      const rs1 = applyCombatEventVigor(rs0, ["A", "B"]);
+      report(
+        "applyCombatEventVigor: trừ đúng 1 Vigor cho từng nhân vật trong team",
+        rs1.characterVigor.A === RUN_STATE_DEFAULT_VIGOR - 1 && rs1.characterVigor.B === RUN_STATE_DEFAULT_VIGOR - 1,
+        JSON.stringify(rs1.characterVigor)
+      );
+      report(
+        "applyCombatEventVigor: nhân vật KHÔNG có trong team không bị đụng tới",
+        rs1.characterVigor.C === RUN_STATE_DEFAULT_VIGOR
+      );
+      report(
+        "applyCombatEventVigor: pure — RunState gốc không bị mutate",
+        rs0.characterVigor.A === RUN_STATE_DEFAULT_VIGOR,
+        JSON.stringify(rs0.characterVigor)
+      );
+
+      const rs2 = applyCombatEventVigor(rs1, ["A"]);
+      report(
+        "applyCombatEventVigor: gọi lần 2 tiếp tục trừ đúng (2 -> 1 -> 0)",
+        rs2.characterVigor.A === RUN_STATE_DEFAULT_VIGOR - 2,
+        rs2.characterVigor.A
+      );
+
+      // Duplicate names in the same Combat Event must only cost 1 Vigor once.
+      const rsDup = applyCombatEventVigor(rs0, ["A", "A", "A"]);
+      report(
+        "applyCombatEventVigor: tên trùng lặp trong cùng 1 team chỉ trừ 1 lần (không bị trừ 3 lần)",
+        rsDup.characterVigor.A === RUN_STATE_DEFAULT_VIGOR - 1,
+        rsDup.characterVigor.A
+      );
+
+      // Unknown name (not seeded in characterVigor yet) still gets billed
+      // correctly starting from the default.
+      const rsNew = applyCombatEventVigor(rs0, ["NewGuy"]);
+      report(
+        "applyCombatEventVigor: nhân vật mới (chưa có trong characterVigor) được seed mặc định rồi trừ đúng",
+        rsNew.characterVigor.NewGuy === RUN_STATE_DEFAULT_VIGOR - 1,
+        rsNew.characterVigor.NewGuy
+      );
+
+      // No-op / edge inputs must never throw.
+      const rsEmpty = applyCombatEventVigor(rs0, []);
+      report("applyCombatEventVigor: team rỗng -> không đổi gì, trả lại chính RunState cũ", rsEmpty === rs0);
+      const rsBlankNames = applyCombatEventVigor(rs0, ["", null, undefined, 123]);
+      report(
+        "applyCombatEventVigor: toàn tên rác (rỗng/null/số) -> bị lọc hết, không đổi gì, không throw",
+        rsBlankNames === rs0
+      );
+      let threwOnNullState = false;
+      try {
+        applyCombatEventVigor(null, ["A"]);
+      } catch (_) {
+        threwOnNullState = true;
+      }
+      report("applyCombatEventVigor: runState null -> không throw", !threwOnNullState);
+    }
+
+    // =========================================================================
+    // 5) Vigor cannot become negative
+    // =========================================================================
+    {
+      const roster = [{ name: "A", element: "Pyro", starting: true, power: 4 }];
+      let rs = createInitialRunState(roster); // Vigor = RUN_STATE_DEFAULT_VIGOR (2)
+      for (let i = 0; i < RUN_STATE_DEFAULT_VIGOR + 5; i++) {
+        rs = applyCombatEventVigor(rs, ["A"]);
+      }
+      report(
+        `applyCombatEventVigor gọi ${RUN_STATE_DEFAULT_VIGOR + 5} lần liên tiếp -> Vigor dừng ở đúng 0, KHÔNG bao giờ âm`,
+        rs.characterVigor.A === 0,
+        rs.characterVigor.A
+      );
+      report(
+        "isValidRunState vẫn coi RunState này hợp lệ sau khi Vigor chạm đáy 0",
+        isValidRunState(rs)
+      );
+    }
+
+    // =========================================================================
+    // 6) Exhausted characters are handled correctly in team composition
+    // =========================================================================
+    {
+      const acts = [act("Act 1", "Pyro")];
+      const roster = [
+        { name: "ExhaustedPyro", element: "Pyro", power: 5 }, // only Pyro match, but 0 Vigor
+        { name: "Bench1", element: "Hydro", power: 3 },
+        { name: "Bench2", element: "Cryo", power: 3 },
+        { name: "Bench3", element: "Electro", power: 3 },
+      ];
+      const vigorByName = { ExhaustedPyro: 0, Bench1: 2, Bench2: 2, Bench3: 2 };
+
+      const withVigor = computeTeamComposition(acts, roster, 0, vigorByName);
+      report(
+        "Nhân vật hết Vigor (0) KHÔNG xuất hiện trong CORE dù là ứng viên duy nhất khớp room",
+        !withVigor.core.some((m) => m.name === "ExhaustedPyro"),
+        JSON.stringify(withVigor.core)
+      );
+      report(
+        "Act 1's Pyro room đơn giản là không được cover khi ứng viên duy nhất đã hết Vigor (không crash)",
+        withVigor.core.length === 0,
+        JSON.stringify(withVigor.core)
+      );
+      report(
+        "Nhân vật hết Vigor không rơi vào SUPPORT/FILLER",
+        !withVigor.support.some((m) => m.name === "ExhaustedPyro") && !withVigor.filler.some((m) => m.name === "ExhaustedPyro")
+      );
+      report(
+        "Nhân vật hết Vigor không rơi vào keptForFuture/unused (2 nhóm này chỉ dành cho nhân vật CÒN Vigor)",
+        !withVigor.keptForFuture.some((m) => m.name === "ExhaustedPyro") && !withVigor.unused.some((m) => m.name === "ExhaustedPyro")
+      );
+      report(
+        "Nhân vật hết Vigor xuất hiện đúng trong bucket 'unavailable' kèm lý do liên quan Vigor",
+        withVigor.unavailable.length === 1 &&
+          withVigor.unavailable[0].name === "ExhaustedPyro" &&
+          /Vigor/i.test(withVigor.unavailable[0].reason),
+        JSON.stringify(withVigor.unavailable)
+      );
+
+      // Without vigorByName (omitted/null) — Phase 1 behavior: nobody excluded.
+      const withoutVigor = computeTeamComposition(acts, roster, 0);
+      report(
+        "KHÔNG truyền vigorByName -> không ai bị coi là hết Vigor, ExhaustedPyro vẫn được xét CORE bình thường",
+        withoutVigor.core.some((m) => m.name === "ExhaustedPyro") && withoutVigor.unavailable.length === 0,
+        JSON.stringify(withoutVigor.core)
+      );
+
+      // Boundary: exactly 1 Vigor left still counts as available.
+      const oneLeft = computeTeamComposition(acts, roster, 0, { ExhaustedPyro: 1, Bench1: 2, Bench2: 2, Bench3: 2 });
+      report(
+        "Ranh giới: còn đúng 1 Vigor vẫn được coi là available (chỉ 0 mới bị loại)",
+        oneLeft.core.some((m) => m.name === "ExhaustedPyro") && oneLeft.unavailable.length === 0
+      );
+
+      // A name missing from vigorByName entirely (e.g. added after run start)
+      // must NOT be treated as exhausted.
+      const missingFromMap = computeTeamComposition(acts, roster, 0, { Bench1: 2, Bench2: 2, Bench3: 2 });
+      report(
+        "Nhân vật không có trong vigorByName (vd mới thêm vào roster) KHÔNG bị coi là hết Vigor",
+        missingFromMap.core.some((m) => m.name === "ExhaustedPyro") && missingFromMap.unavailable.length === 0
+      );
+    }
+
+    // =========================================================================
+    // 7) getCharacterVigor / buildVigorByName helpers
+    // =========================================================================
+    {
+      const roster = [
+        { name: "A", element: "Pyro", starting: true, power: 4 },
+        { name: "B", element: "Hydro", starting: true, power: 3 },
+      ];
+      const rs = createInitialRunState(roster);
+      rs.characterVigor.A = 1;
+
+      report("getCharacterVigor: đọc đúng giá trị đã tracked", getCharacterVigor(rs, "A") === 1);
+      report(
+        "getCharacterVigor: tên không có trong characterVigor -> fallback RUN_STATE_DEFAULT_VIGOR (không coi là hết Vigor)",
+        getCharacterVigor(rs, "NeverSeen") === RUN_STATE_DEFAULT_VIGOR
+      );
+
+      const map = buildVigorByName(rs, roster);
+      report(
+        "buildVigorByName: trả về đúng map cho toàn bộ roster",
+        map.A === 1 && map.B === RUN_STATE_DEFAULT_VIGOR,
+        JSON.stringify(map)
+      );
+    }
+
+    // =========================================================================
+    // 8) RunState persists after currentAct + Vigor changes (real localStorage
+    //    round-trip, same convention/precaution as test-run-state.html §3)
+    // =========================================================================
+    withRealKeyBackedUp(() => {
+      const roster = [
+        { name: "A", element: "Pyro", starting: true, power: 4 },
+        { name: "B", element: "Hydro", starting: true, power: 3 },
+      ];
+      let rs = loadOrInitRunState(roster);
+      rs = setCurrentAct(rs, 3);
+      rs = applyCombatEventVigor(rs, ["A", "B"]);
+      const saved = saveRunStateToStorage(rs);
+      report("Phase 2.2 flow: saveRunStateToStorage sau khi đổi Act + trừ Vigor trả về true", saved === true);
+
+      const reloaded = loadOrInitRunState(roster);
+      report(
+        "RunState persist đúng currentAct sau khi load lại (giả lập tải lại trang)",
+        reloaded.currentAct === 3,
+        reloaded.currentAct
+      );
+      report(
+        "RunState persist đúng characterVigor sau khi load lại",
+        reloaded.characterVigor.A === RUN_STATE_DEFAULT_VIGOR - 1 && reloaded.characterVigor.B === RUN_STATE_DEFAULT_VIGOR - 1,
+        JSON.stringify(reloaded.characterVigor)
+      );
+
+      // Serialize/deserialize round-trip directly, too (no localStorage).
+      const json = serializeRunState(rs);
+      const back = deserializeRunState(json);
+      report(
+        "serializeRunState/deserializeRunState round-trip giữ nguyên currentAct + characterVigor sau thay đổi",
+        JSON.stringify(back) === JSON.stringify(rs),
+        json
+      );
+    });
+
+    // =========================================================================
+    // 9) renderRunStatePanel — basic DOM smoke test (Act selector, Vigor
+    //    chips, Combat Event button; no localStorage/network involved)
+    // =========================================================================
+    {
+      const roster = [
+        { name: "A", element: "Pyro", starting: true, power: 4 },
+        { name: "B", element: "Hydro", starting: true, power: 3 },
+      ];
+      const rs = createInitialRunState(roster);
+      rs.characterVigor.B = 0;
+      const acts = [act("Act 1", "Hydro"), act("Act 2", "Pyro characters have an advantage")];
+      const plannableActs = getPlannableActs(acts);
+
+      const container = document.createElement("div");
+      let actChangedTo = null;
+      let recordedTeam = null;
+      renderRunStatePanel(container, rs, plannableActs, ["A"], (idx) => (actChangedTo = idx), (team) => (recordedTeam = team));
+
+      const select = container.querySelector("select");
+      report("renderRunStatePanel: render ra đúng số option (1 mỗi plannable Act)", select && select.options.length === 2);
+      report(
+        "renderRunStatePanel: option đang chọn khớp runState.currentAct",
+        select && select.value === String(rs.currentAct)
+      );
+
+      select.value = "1";
+      select.dispatchEvent(new window.Event("change"));
+      report("renderRunStatePanel: đổi <select> gọi đúng callback onActChange với index mới", actChangedTo === 1);
+
+      const vigorChips = [...container.querySelectorAll(".vigor-chip")];
+      report("renderRunStatePanel: render đủ 1 Vigor chip mỗi nhân vật roster", vigorChips.length === 2);
+      const exhaustedChip = vigorChips.find((c) => c.textContent.includes("B"));
+      report(
+        "renderRunStatePanel: nhân vật hết Vigor có class vigor-chip--empty",
+        exhaustedChip && exhaustedChip.classList.contains("vigor-chip--empty"),
+        exhaustedChip ? exhaustedChip.className : "not found"
+      );
+
+      const btn = container.querySelector("button");
+      report("renderRunStatePanel: nút Combat Event enabled khi có team", btn && !btn.disabled);
+      btn.dispatchEvent(new window.Event("click"));
+      report(
+        "renderRunStatePanel: bấm nút Combat Event gọi đúng callback onRecordCombatEvent với team hiện tại",
+        JSON.stringify(recordedTeam) === JSON.stringify(["A"])
+      );
+
+      const emptyTeamContainer = document.createElement("div");
+      renderRunStatePanel(emptyTeamContainer, rs, plannableActs, []);
+      const disabledBtn = emptyTeamContainer.querySelector("button");
+      report(
+        "renderRunStatePanel: nút Combat Event bị disable khi chưa có đội hình nào được gợi ý",
+        disabledBtn && disabledBtn.disabled
+      );
+
+      const emptyRunStateContainer = document.createElement("div");
+      renderRunStatePanel(emptyRunStateContainer, null, plannableActs, []);
+      report(
+        "renderRunStatePanel: runState null -> không render gì, không throw",
+        emptyRunStateContainer.innerHTML === ""
+      );
+    }
+
+    // ---- Summary line for quick scanning ----
+    {
+      const rows = [...resultsEl.querySelectorAll(".result")];
+      const passCount = rows.filter((r) => r.className.includes("pass")).length;
+      const failCount = rows.filter((r) => r.className.includes("fail")).length;
+      const summary = document.createElement("h2");
+      summary.textContent = `${passCount} PASS / ${failCount} FAIL / ${rows.length} total`;
+      resultsEl.prepend(summary);
+    }
+  </script>
+</body>
+</html>
