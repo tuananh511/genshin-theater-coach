@@ -967,6 +967,280 @@ function computeRosterScores(acts, roster, currentActIndex = DEFAULT_CURRENT_ACT
 }
 
 // ---------------------------------------------------------------------------
+// Task 15 (Phase 1): CORE / SUPPORT / FILLER team composition.
+//
+// Replaces the flat "best 4 characters" idea with an explicit role split for
+// the CURRENT Act (same CURRENT_ACT_INDEX proxy CharacterScore/Task 14
+// already uses — see that module comment for why). Deliberately its own
+// function, separate from computeTeamPlan (season-wide Vigor allocation,
+// Task 9.7-9.12): does not read or write computeTeamPlan's `team[]`, does
+// not modify that function or its test file, per the task requirement to
+// build a real selection model rather than relabel the existing one.
+//
+// Roles, using only data this app already has (power, element/advantage
+// match, and the KEEP/SAFE_TO_SPEND decision from computeCharacterScore):
+//   CORE    — covers a distinct room (element requirement) of the current
+//             Act; this is what "carries the combat plan" means here.
+//   SUPPORT — doesn't cover a new room itself, but rounds out the team with
+//             meaningful power (above the FILLER cutoff) once CORE is set.
+//   FILLER  — rounds out any remaining slot with low-power, SAFE_TO_SPEND
+//             characters — safe to spend Vigor on.
+// Task 18 (Phase 1 correction): KEEP means "prefer to preserve this
+// character for future value", NOT "forbidden to use". SAFE_TO_SPEND is
+// always preferred wherever it can fill a slot (CORE, SUPPORT, or FILLER —
+// same compositionCandidateSort as before). But a KEEP character CAN be
+// used as a fallback in any role, in the same slot-filling pass, once no
+// SAFE_TO_SPEND candidate remains for that slot — the planner must never
+// recommend an empty/under-strength team just because everyone left is
+// KEEP. Opportunity cost already feeds the KEEP/SAFE_TO_SPEND decision
+// (Task 14) and now also breaks ties *within* a decision group (see
+// compositionCandidateSort) — it influences preference/order, it does not
+// forbid a pick outright.
+// ---------------------------------------------------------------------------
+
+/** Power at/under this is "low value" enough to be FILLER once it isn't
+ * covering a room itself — reuses CharacterScore's existing cutoff (Task
+ * 14), no new threshold invented. */
+const COMPOSITION_FILLER_POWER = SCORE_LOW_POWER;
+
+/** Deterministic ordering for who fills a composition slot next: prefer
+ * SAFE_TO_SPEND over KEEP (Task 18: preference, not prohibition — a KEEP
+ * candidate can still reach index 0 and get picked when no SAFE_TO_SPEND
+ * candidate is available for the slot), then lower opportunity cost
+ * (Task 18: among same-decision candidates — mainly relevant within the
+ * KEEP group, since a SAFE_TO_SPEND character's opportunityCost is always
+ * 0 by construction — prefer spending the one that costs least first),
+ * then higher power, then name — so repeat calls on the same input always
+ * agree. */
+function compositionCandidateSort(a, b) {
+  const aKeep = a.score.decision === "KEEP" ? 1 : 0;
+  const bKeep = b.score.decision === "KEEP" ? 1 : 0;
+  if (aKeep !== bKeep) return aKeep - bKeep;
+  if (a.score.opportunityCost !== b.score.opportunityCost) return a.score.opportunityCost - b.score.opportunityCost;
+  if (a.score.power !== b.score.power) return b.score.power - a.score.power;
+  return a.member.name.localeCompare(b.member.name);
+}
+
+/**
+ * Task 15: CORE/SUPPORT/FILLER composition for the current Act. Pure
+ * function (no DOM), same testing convention as computeCharacterScore.
+ *
+ * Phase 2.2 additions (both optional, backward compatible — omitting either
+ * reproduces exact Phase 1 behavior):
+ *   - `currentActIndex`: real position from RunState.currentAct instead of
+ *     the old fixed "first plannable Act" proxy (see module comment above
+ *     computeCharacterScore's Task 14 section).
+ *   - `vigorByName`: a `{ [name]: number }` map (RunState.characterVigor).
+ *     When supplied, any roster member whose Vigor is <= 0 is treated as
+ *     UNAVAILABLE this Act — completely excluded from the CORE/SUPPORT/
+ *     FILLER candidate pool (never picked, never falls back into a slot),
+ *     and reported in a new `unavailable` list instead of `unused`/
+ *     `keptForFuture` so the UI can explain WHY they're absent ("out of
+ *     Vigor", not "not needed"/"saved for later"). `null`/omitted means "no
+ *     Vigor tracking this call" — nobody is excluded, matching every
+ *     existing caller/test that doesn't know about RunState.
+ *   - `availableNames`: a Set/array of names (RunState.availableCharacters —
+ *     who the player actually has access to, e.g. only the Opening/Trial
+ *     Cast at the very start of a run). Same established rule as
+ *     computeTeamPlan's own `starting`-flag gate (Task 9.10): this ONLY
+ *     restricts the very first plannable Act (`currentActIndex === 0`) — by
+ *     Act 2+ a real run has already had at least one Companion Event, so
+ *     gating every Act by the run's frozen "who I started with" snapshot
+ *     would be wrong (and this app has no Companion-Event/unlock model to
+ *     grow that snapshot over time — deliberately out of scope, see
+ *     PROJECT_MEMORY.md). Excluded members go to their own `locked` list
+ *     (distinct reason from `unavailable`/Vigor). `null`/omitted, or Act
+ *     index > 0, means "no availability gate" — matches every existing
+ *     caller/test.
+ */
+function computeTeamComposition(
+  acts,
+  roster,
+  currentActIndex = DEFAULT_CURRENT_ACT_INDEX,
+  vigorByName = null,
+  availableNames = null
+) {
+  const plannableActs = getPlannableActs(acts);
+  const currentAct = plannableActs[currentActIndex];
+  const scores = computeRosterScores(acts, roster, currentActIndex);
+  const scoreByName = new Map(scores.map((s) => [s.name, s]));
+
+  // A member is "exhausted" only when vigorByName is supplied AND has a
+  // finite (real, tracked) entry <= 0 for them — a name missing from
+  // vigorByName (e.g. added to the roster after the run started) is NOT
+  // treated as exhausted, same "don't invent state we don't have" stance as
+  // the rest of this module.
+  const isExhausted = (name) => {
+    if (!vigorByName) return false;
+    const v = vigorByName[name];
+    return Number.isFinite(v) && v <= 0;
+  };
+
+  // A member is "locked" only at the very first plannable Act, only when an
+  // availableNames set was supplied, and only when they're missing from it
+  // — see the parameter doc above for why this doesn't apply past Act 1.
+  const isLocked = (name) => {
+    if (!availableNames || currentActIndex !== 0) return false;
+    return !availableNames.has(name);
+  };
+
+  const pool = roster
+    .filter((member) => !isExhausted(member.name) && !isLocked(member.name))
+    .map((member) => ({ member, score: scoreByName.get(member.name) }));
+
+  const core = [];
+  const support = [];
+  const filler = [];
+  const coreMembers = []; // member objects only, for incidental-coverage checks
+  const used = new Set();
+
+  function take(entry, role, matchedAdvantages) {
+    used.add(entry.member.name);
+    const bucket = role === "CORE" ? core : role === "SUPPORT" ? support : filler;
+    bucket.push({
+      name: entry.member.name,
+      role,
+      power: entry.score.power,
+      decision: entry.score.decision,
+      reason: entry.score.reason,
+      matchedAdvantages: matchedAdvantages || null,
+    });
+    if (role === "CORE") coreMembers.push(entry.member);
+  }
+
+  // --- CORE pass: cover every distinct room of the current Act.
+  //
+  // QA fix (Task 17): rooms are NOT always mutually exclusive by element —
+  // a single room can legitimately accept more than one element (e.g. this
+  // app's own real data has rooms phrased "Pyro OR Hydro recommended", see
+  // the collectActRooms comment above), so one candidate can match more
+  // than one room. Picking rooms in whatever order they happen to appear in
+  // the wiki data can then burn a flexible candidate on a room they didn't
+  // NEED to cover, leaving a narrower room with zero remaining candidates —
+  // even though a valid assignment covering every room existed. Processing
+  // the currently-most-constrained room first (fewest matching, unused
+  // candidates) avoids that: a room with only 1 possible candidate is
+  // always assigned before a room that could be covered by several. This
+  // changes room *processing order* only — the per-room candidate ranking
+  // (compositionCandidateSort: SAFE_TO_SPEND over KEEP, then power, then
+  // name) is unchanged, so requirement 5 ("KEEP only forced when the sole
+  // match") still holds, just resolved correctly regardless of room order
+  // in the source data.
+  if (currentAct) {
+    const rooms = currentAct.rooms;
+    const coveredRoomIdx = new Set();
+    // At most rooms.length rounds are ever useful (1 room covered/skipped
+    // per round) — bounds the loop without relying on candidates shrinking
+    // to zero, which incidental coverage or "nobody matches" both already do.
+    for (let round = 0; round < rooms.length; round++) {
+      let bestIdx = -1;
+      let bestCandidates = null;
+      for (let i = 0; i < rooms.length; i++) {
+        if (coveredRoomIdx.has(i)) continue;
+        const room = rooms[i];
+        // Might already be incidentally covered by an earlier CORE pick.
+        if (coreMembers.some((m) => matchesAdvantage(m, room.advantages))) {
+          coveredRoomIdx.add(i);
+          continue;
+        }
+        const candidates = pool
+          .filter((e) => !used.has(e.member.name) && matchesAdvantage(e.member, room.advantages))
+          .sort(compositionCandidateSort);
+        if (candidates.length === 0) {
+          coveredRoomIdx.add(i); // no roster member for this room at all — nothing more to try
+          continue;
+        }
+        if (bestCandidates === null || candidates.length < bestCandidates.length) {
+          bestIdx = i;
+          bestCandidates = candidates;
+        }
+      }
+      if (bestIdx === -1) break; // no assignable room left this round
+      // compositionCandidateSort already puts SAFE_TO_SPEND first; a KEEP
+      // candidate only reaches index 0 when they're the only match.
+      take(bestCandidates[0], "CORE", rooms[bestIdx].advantages);
+      coveredRoomIdx.add(bestIdx);
+    }
+  }
+
+  // --- SUPPORT/FILLER pass: fill remaining slots up to TEAM_SIZE from the
+  // WHOLE remaining pool in a single combined pass (Task 18). This must NOT
+  // be two separate phases (try SUPPORT-eligible only, then fall back to
+  // FILLER) — a two-phase split would let a high-power KEEP candidate get
+  // pulled into SUPPORT before a low-power SAFE_TO_SPEND candidate ever got
+  // a chance via FILLER, which would violate "SAFE_TO_SPEND is always
+  // preferred when it can satisfy the composition". Picking from the whole
+  // pool each round avoids that: compositionCandidateSort ranks SAFE_TO_SPEND
+  // ahead of KEEP regardless of power, and higher power ahead of lower power
+  // within the same decision group, so pulling repeatedly from the top of
+  // that sort always exhausts every SAFE_TO_SPEND option (low power
+  // included) before ever reaching into KEEP. The SUPPORT vs FILLER label is
+  // just the picked member's power tier — "meaningful power" (SUPPORT) or
+  // not (FILLER) — decided after picking, not a separate search phase.
+  while (core.length + support.length + filler.length < TEAM_SIZE) {
+    const candidates = pool.filter((e) => !used.has(e.member.name)).sort(compositionCandidateSort);
+    if (candidates.length === 0) break;
+    const picked = candidates[0];
+    const role = picked.score.power > COMPOSITION_FILLER_POWER ? "SUPPORT" : "FILLER";
+    take(picked, role);
+  }
+
+  // --- Everyone left is unused this Act. Split by why: KEEP means they
+  // genuinely weren't needed to fill CORE/SUPPORT/FILLER this time (Task
+  // 18: KEEP is a preference, not a lock — anyone still in keptForFuture
+  // here was passed over on merit, not withheld); anything else just
+  // wasn't needed (no room match, no support/filler slot left).
+  const keptForFuture = [];
+  const unused = [];
+  for (const entry of pool) {
+    if (used.has(entry.member.name)) continue;
+    const row = { name: entry.member.name, power: entry.score.power, decision: entry.score.decision, reason: entry.score.reason };
+    if (entry.score.decision === "KEEP") keptForFuture.push(row);
+    else unused.push(row);
+  }
+
+  // Phase 2.2: characters excluded from `pool` above for being out of
+  // Vigor never entered the CORE/SUPPORT/FILLER/keptForFuture/unused loop
+  // at all — collected here as their own list instead, from the full
+  // roster + already-computed scores (no re-scoring).
+  const unavailable = [];
+  // Phase 2.3: characters excluded from `pool` for not being unlocked yet
+  // this run (see isLocked above) — same "own list, no re-scoring"
+  // treatment, distinct reason from Vigor exhaustion. A member who is BOTH
+  // exhausted AND locked is reported once, under `unavailable` (Vigor is
+  // the more terminal reason — even once unlocked they still couldn't be
+  // fielded) rather than counted twice.
+  const locked = [];
+  for (const member of roster) {
+    const exhausted = isExhausted(member.name);
+    const lockedOut = isLocked(member.name);
+    if (!exhausted && !lockedOut) continue;
+    const s = scoreByName.get(member.name);
+    const row = {
+      name: member.name,
+      power: s ? s.power : normalizePower(member.power),
+      decision: s ? s.decision : null,
+      reason: exhausted
+        ? "Hết Vigor — không thể dùng trong Act này."
+        : "Chưa có sẵn từ đầu run — chỉ Opening/Trial Cast mới dùng được ở Act 1.",
+    };
+    if (exhausted) unavailable.push(row);
+    else locked.push(row);
+  }
+
+  return {
+    actName: currentAct ? currentAct.actName : null,
+    core,
+    support,
+    filler,
+    keptForFuture,
+    unused,
+    unavailable,
+    locked,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Roster state: localStorage-backed (this is a normal local web app, not a
 // Claude artifact, so browser storage is fine/expected here).
 // ---------------------------------------------------------------------------

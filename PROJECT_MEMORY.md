@@ -501,6 +501,113 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
       đúng 1 tín hiệu khả dụng (có phải Boss Act hay không) — không có Threat/mechanic model nào
       khác theo đúng quyết định hoãn ở Architecture.md.
 
+- [x] **Task 15 (Phase 1)** — `computeTeamComposition`: CORE/SUPPORT/FILLER cho Act hiện tại,
+      thay khái niệm "4 nhân vật tốt nhất phẳng" bằng model có cấu trúc, xây trên
+      `computeRosterScores` (Task 14) — **không sửa** `computeTeamPlan`/test của nó (Task 9.7-9.12
+      vẫn giữ nguyên, season-wide Vigor allocation là việc khác). Thêm vào `static/app.js` (sau
+      `computeRosterScores`, trước phần Roster state): `COMPOSITION_FILLER_POWER` (tái dùng đúng
+      `SCORE_LOW_POWER` của Task 14, không bịa ngưỡng mới), `compositionCandidateSort` (ưu tiên
+      SAFE_TO_SPEND trước KEEP, rồi power cao hơn, rồi tên — xác định), `computeTeamComposition`
+      (entry point thuần, không DOM).
+      **Luật chọn** (dùng đúng Act hiện tại — cùng proxy `CURRENT_ACT_INDEX`/`getPlannableActs` Task
+      14 đã có, không có RunState thật): (1) **CORE** — quét từng room (element cần) của Act hiện
+      tại (`collectActRooms`/`matchesAdvantage` sẵn có), chọn ứng viên chưa dùng khớp room đó;
+      `compositionCandidateSort` tự động ưu tiên SAFE_TO_SPEND — chỉ chọn nhân vật KEEP khi họ là
+      lựa chọn DUY NHẤT khớp room (đúng yêu cầu "strong character must be allowed to remain
+      unused" — không bắt buộc, chỉ khi có lựa chọn khác thật sự). (2) **SUPPORT** — lấp slot còn
+      lại (đến `TEAM_SIZE`) bằng nhân vật SAFE_TO_SPEND, power > `COMPOSITION_FILLER_POWER`, chưa
+      khớp room nào. (3) **FILLER** — lấp slot còn lại bằng SAFE_TO_SPEND bất kể power. Nhân vật
+      KEEP **không bao giờ** được dùng để lấp SUPPORT/FILLER (làm vậy là phá chính mục đích giữ họ
+      lại) — nếu không đủ SAFE_TO_SPEND, đội có thể có ít hơn 4 người, không ép chọn. Kết quả trả
+      thêm `keptForFuture` (nhân vật KEEP không được chọn, kèm `reason` từ CharacterScore) và
+      `unused` (SAFE_TO_SPEND nhưng không cần dùng) — giữ đúng yêu cầu "preserve the distinction
+      between current-team pick vs KEEP-for-future".
+      Test mới: `static/test-team-composition.html` (đúng convention fixture cố định +
+      PASS/FAIL) — 23 assertion: nhân vật mạnh khớp room → CORE; nhân vật phụ (power vừa, không
+      khớp room) → SUPPORT; nhân vật yếu → FILLER; nhân vật KEEP được bảo toàn thay vì bị chọn khi
+      có SAFE_TO_SPEND khác khớp cùng room (4a), NHƯNG vẫn được dùng nếu là lựa chọn duy nhất khớp
+      room đó (4b — "allowed to remain unused", không phải "luôn luôn bị loại"); roster giới hạn
+      (1 người, roster rỗng, không có act nào, toàn bộ roster đều KEEP) không crash, không double-
+      assign, tổng số người luôn khớp `roster.length`; tính xác định (gọi lại cùng input ra cùng
+      kết quả) + không ai bị gán 2 role.
+      **Chạy thật bằng jsdom + `python -m http.server`** (như tiền lệ Task 13/14, không commit
+      `node_modules`/script runner vào repo): `test-team-composition.html` **23/23 PASS**.
+      Regression toàn bộ suite frontend cũ: `test-app.html` 12/12, `test-team-plan.html` 27/27,
+      `test-roster.html` 31/31, `test-character-score.html` 31/31, `test-error-state.html` 11/11 —
+      tổng **135/135 PASS**, không đổi hành vi cũ nào (không sửa `computeTeamPlan`/`renderTeamPlan`
+      hay bất kỳ file test nào đã có). `pytest tests/`: **55/55 pass** (Task 15 thuần frontend,
+      không đụng `app/*.py`).
+      **Chưa làm (ngoài phạm vi task này)**: chưa wire `computeTeamComposition` vào UI (để dành
+      task sau, cùng tinh thần Task 14 để dành wire cho task kế); chưa có Encounter/RunState thật —
+      "Act hiện tại" vẫn là đúng 1 proxy Task 14 đã dùng (Act đầu mùa có battle), không phải tiến
+      độ run thật.
+      **Giả định/giới hạn cần biết**: (1) SUPPORT không phải Role thật (không có Main DPS/Support
+      DB) — chỉ là "power đủ cao, không cần khớp room riêng", đúng đúng phạm vi "không bịa Role
+      database" của task; (2) khi Act hiện tại có nhiều room cùng lúc, CORE có thể chiếm hết
+      `TEAM_SIZE` slot trước khi tới lượt SUPPORT/FILLER — hành vi có chủ đích (ưu tiên đủ người che
+      từng room trước khi tính chuyện lấp chỗ trống); (3) ngưỡng `COMPOSITION_FILLER_POWER` dùng
+      lại nguyên `SCORE_LOW_POWER=2` của Task 14, chưa tuning riêng.
+
+- [x] **Task 18 (Phase 1 correction) — Sửa lại ngữ nghĩa KEEP trong `computeTeamComposition`**.
+      **Vấn đề**: KEEP trước đó hoạt động như "cấm dùng" thay vì "ưu tiên giữ lại" — nhân vật KEEP
+      bị loại hoàn toàn khỏi SUPPORT/FILLER, nên nếu roster không đủ nhân vật SAFE_TO_SPEND, đội
+      hình gợi ý có thể thiếu người dù dùng nhân vật KEEP là hợp lý và cần thiết.
+      **Ngữ nghĩa đúng (đã áp dụng)**: SAFE_TO_SPEND luôn được ưu tiên khi đủ khả năng lấp đội
+      hình hiện tại; KEEP chỉ được dùng làm fallback khi không còn lựa chọn SAFE_TO_SPEND nào cho
+      chỗ trống đó; planner không bao giờ được để đội hình trống/thiếu người chỉ vì toàn bộ nhân
+      vật còn lại là KEEP; opportunity cost ảnh hưởng đến thứ tự ưu tiên, không phải lệnh cấm
+      tuyệt đối.
+      **Thay đổi cụ thể trong `static/app.js`** (chỉ trong `computeTeamComposition` +
+      `compositionCandidateSort`, không đụng `computeCharacterScore`/`decideCharacterScore` —
+      định nghĩa KEEP/SAFE_TO_SPEND của Task 14 giữ nguyên 100%):
+        1. `compositionCandidateSort` thêm 1 tiêu chí phụ: khi 2 ứng viên cùng decision (chủ yếu
+           ảnh hưởng nhóm KEEP, vì SAFE_TO_SPEND luôn có `opportunityCost = 0` theo cách tính của
+           Task 14), ưu tiên `opportunityCost` thấp hơn trước khi so power — tốn ít chi phí cơ hội
+           nhất được dùng trước trong số các lựa chọn KEEP.
+        2. Gộp 2 vòng lặp SUPPORT + FILLER (trước đây SUPPORT lọc cứng `decision === SAFE_TO_SPEND
+           && power > COMPOSITION_FILLER_POWER`, FILLER lọc cứng `decision === SAFE_TO_SPEND`)
+           thành **1 vòng lặp duy nhất**, lấy ứng viên đứng đầu sau khi sort từ TOÀN BỘ pool còn
+           lại (không lọc theo decision/power trước) — vai trò SUPPORT/FILLER chỉ là nhãn gắn SAU
+           khi đã chọn, dựa trên power của người được chọn. Bắt buộc phải gộp thành 1 vòng thay vì
+           giữ 2 vòng tách biệt (thử 2 vòng trước, phát hiện qua test thực tế): nếu tách riêng,
+           1 ứng viên KEEP power cao có thể bị kéo vào SUPPORT trước khi 1 ứng viên SAFE_TO_SPEND
+           power thấp kịp có cơ hội ở vòng FILLER — vi phạm đúng yêu cầu "SAFE_TO_SPEND luôn được
+           ưu tiên khi đủ khả năng đáp ứng". Gộp 1 vòng đảm bảo toàn bộ SAFE_TO_SPEND (kể cả power
+           thấp) luôn được dùng hết trước khi chạm tới KEEP.
+        3. CORE pass (logic Task 17) không đổi — đã đúng "fallback khi là lựa chọn duy nhất khớp
+           room" từ trước.
+        4. `computeCoachWarnings` (Task 16, `static/app.js`) thêm 1 warning mới, tách biệt với
+           warning KEEP-bị-ép-vào-CORE cũ: khi có nhân vật KEEP ở SUPPORT/FILLER (dùng làm
+           fallback vì hết SAFE_TO_SPEND), hiển thị lý do khác (thiếu SAFE_TO_SPEND, không phải
+           khớp lợi thế) — tránh dùng nhầm câu chữ "khớp lợi thế" cho trường hợp không liên quan
+           đến room.
+      **Test cập nhật/thêm mới**:
+        - `static/test-team-composition.html`: sửa lại 3 test cũ vốn xác nhận đúng hành vi "cấm
+          dùng" (test 4 — thêm đủ nhân vật SAFE_TO_SPEND vào fixture để phép thử thật sự cô lập
+          "không cần dùng KEEP" thay vì vô tình rơi vào case fallback; test 4b — thu hẹp lại đúng
+          phạm vi "CORE không có ai khớp room"; test 5d — sửa kỳ vọng từ "để trống" thành "dùng
+          KEEP làm fallback"). Thêm mục 8 (8 assertion mới): 8a) toàn bộ candidate đều KEEP nhưng
+          vẫn tạo được đội hình hợp lệ; 8b) SAFE_TO_SPEND được ưu tiên hơn KEEP dù KEEP có power
+          cao hơn, khi đủ SAFE_TO_SPEND lấp đầy TEAM_SIZE; 8c) KEEP được dùng làm fallback khi
+          thật sự cần thiết; 8d) KEEP không bị dùng lãng phí khi đã đủ SAFE_TO_SPEND. Mục 7 (Task
+          17 regression) cũng cập nhật lại: PyroOnly giờ đúng là được dùng làm fallback SUPPORT
+          thay vì bị bỏ trong keptForFuture (roster chỉ có 2 người).
+        - `static/test-coach-recommendation.html`: sửa fixture mục 9 (thêm Helper2/Helper3 SAFE_
+          TO_SPEND để giữ đúng ý định gốc — Rare ở lại keptForFuture vì thật sự không cần, không
+          phải vì bị cấm); thêm mục 5b (1 assertion) xác nhận warning fallback mới xuất hiện đúng
+          lúc, không lẫn với warning CORE cũ.
+      **Chạy thật bằng jsdom + `python -m http.server`**: `test-team-composition.html` **36/36
+      PASS**, `test-coach-recommendation.html` **20/20 PASS**. Regression toàn bộ suite frontend:
+      `test-app.html` 13/13 (12 assertion + 1 dòng summary), `test-team-plan.html` 28/28 (27+1),
+      `test-roster.html` 31/31, `test-character-score.html` 31/31, `test-error-state.html` 12/12
+      (11+1) — không assertion nào khác bị ảnh hưởng ngoài các test đã liệt kê ở trên (đúng những
+      test từng mã hoá ngữ nghĩa "cấm dùng" cũ, không phải regression ngoài ý muốn). `pytest
+      tests/`: **55/55 pass** (Task 18 thuần frontend, không đụng `app/*.py`).
+      **Giới hạn còn lại**: CORE vẫn là thuật toán tham lam theo "room ràng buộc chặt nhất trước"
+      (Task 17), không phải bộ giải ghép cặp tối ưu toàn cục — với roster/room phức tạp hơn vẫn có
+      thể có trường hợp chưa tối ưu tuyệt đối. Chưa đụng RunState/Encounter/Role/AI nào — đúng
+      phạm vi yêu cầu, chưa bắt đầu Phase 2.
+
 - Không có bug-known nào ở layer Data/Domain/API. Toàn test suite (32 test) đều pass offline.
   Lưu ý dài hạn: `theater_collector.py` parse wikitext seasonal — mùa sau wiki có thể đổi cấu
   trúc `{{Domain Enemies}}` và làm gãy parser; khi đó cần re-test thủ công Task 2 + curl thật

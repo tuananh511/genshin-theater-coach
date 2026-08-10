@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Task 15 (Phase 1) — test CORE/SUPPORT/FILLER composition</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Task 15 (Phase 1) — Test computeTeamComposition (fixture cố định, không gọi API/localStorage thật)</h1>
+  <div id="results"></div>
+
+  <!-- app.js as a classic script exposes computeTeamComposition at
+       top-level scope. This page never has #btn-refresh, so the DOM
+       auto-wire block at the bottom of app.js stays inert here — same
+       convention as test-character-score.html/test-roster.html. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    /** Same fixture helper shape as test-team-plan.html/test-character-score.html's act(). */
+    function act(name, advantage, battleNames = ["B0"]) {
+      return {
+        act_name: name,
+        battles: battleNames.map((battle_name) => ({
+          battle_name,
+          variants: [{ variant_index: 1, advantage }],
+        })),
+      };
+    }
+
+    /** Every member and no acts with a future Boss need for anyone, so the
+     * whole roster is SAFE_TO_SPEND — isolates CORE/SUPPORT/FILLER
+     * selection from the KEEP-preservation behaviour (tested separately
+     * below) unless a scenario explicitly adds a future Boss Act. */
+    const NO_FUTURE_ACTS = [act("Act 1", "Pyro characters have an advantage")];
+
+    // =========================================================================
+    // 1) A strong character (matches the current Act's room, high power, no
+    //    future need) becomes CORE.
+    // =========================================================================
+    {
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5 },
+        { name: "Offbeat", element: "Anemo", power: 3 },
+      ];
+      const c = computeTeamComposition(NO_FUTURE_ACTS, roster);
+      report("Current Act name resolved", c.actName === "Act 1", c.actName);
+      report(
+        "Strong matching character is placed in CORE",
+        c.core.length === 1 && c.core[0].name === "Carry" && c.core[0].role === "CORE",
+        JSON.stringify(c.core)
+      );
+      report(
+        "CORE entry records which advantage it covers",
+        Array.isArray(c.core[0].matchedAdvantages) && c.core[0].matchedAdvantages.length > 0,
+        JSON.stringify(c.core[0].matchedAdvantages)
+      );
+    }
+
+    // =========================================================================
+    // 2) A useful (decent power, SAFE_TO_SPEND) but non-matching character
+    //    becomes SUPPORT — rounds out the team without covering a new room.
+    // =========================================================================
+    {
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5 },
+        { name: "Helper", element: "Anemo", power: 3 }, // no room needs Anemo here
+      ];
+      const c = computeTeamComposition(NO_FUTURE_ACTS, roster);
+      report(
+        "Non-matching but decent-power character becomes SUPPORT",
+        c.support.length === 1 && c.support[0].name === "Helper" && c.support[0].role === "SUPPORT",
+        JSON.stringify(c.support)
+      );
+      report("Support character is not also counted as CORE/FILLER", c.core.length === 1 && c.filler.length === 0, JSON.stringify(c));
+    }
+
+    // =========================================================================
+    // 3) A low-power, non-matching, SAFE_TO_SPEND character becomes FILLER.
+    // =========================================================================
+    {
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5 },
+        { name: "Weak", element: "Anemo", power: 1 }, // low power -> not SUPPORT-eligible
+      ];
+      const c = computeTeamComposition(NO_FUTURE_ACTS, roster);
+      report(
+        "Low-power non-matching character becomes FILLER, not SUPPORT",
+        c.filler.length === 1 && c.filler[0].name === "Weak" && c.filler[0].role === "FILLER",
+        JSON.stringify(c.filler)
+      );
+      report("Filler character is not double-counted elsewhere", c.support.length === 0, JSON.stringify(c.support));
+    }
+
+    // =========================================================================
+    // 4) A high-value future character (decision KEEP) is preserved instead
+    //    of picked, even though it could cover the current Act's room —
+    //    when SAFE_TO_SPEND alternatives fully satisfy the current Act's
+    //    composition (Task 18: preservation only holds while nobody NEEDS
+    //    the KEEP character — roster below has enough SAFE_TO_SPEND members
+    //    to fill all 4 team slots on their own, so FutureCarry is never
+    //    touched as a fallback either).
+    // =========================================================================
+    {
+      // Act 3 = Boss, wants Pyro later -> makes a Pyro character scarce/KEEP
+      // when they're the only Pyro in the roster. The CURRENT Act (Act 1,
+      // Hydro) can be covered by a Hydro SAFE_TO_SPEND character, and 3 more
+      // SAFE_TO_SPEND characters fill the rest of TEAM_SIZE — so there is
+      // never a shortfall that would require falling back to FutureCarry.
+      const acts = [act("Act 1", "Hydro"), act("Act 3", "Pyro characters have an advantage")];
+      const roster = [
+        { name: "FutureCarry", element: "Pyro", power: 5 }, // solo Pyro -> KEEP (opportunity cost)
+        { name: "NowHelper", element: "Hydro", power: 3 }, // covers Act 1's Hydro room, SAFE_TO_SPEND
+        { name: "Bench1", element: "Anemo", power: 3 }, // SAFE_TO_SPEND, fills SUPPORT
+        { name: "Bench2", element: "Cryo", power: 3 }, // SAFE_TO_SPEND, fills SUPPORT
+        { name: "Bench3", element: "Electro", power: 3 }, // SAFE_TO_SPEND, fills SUPPORT — 4 SAFE_TO_SPEND total = TEAM_SIZE
+      ];
+      const scores = computeRosterScores(acts, roster);
+      const futureCarryScore = scores.find((s) => s.name === "FutureCarry");
+      report("Sanity: FutureCarry is scored KEEP by CharacterScore", futureCarryScore.decision === "KEEP", futureCarryScore.reason);
+
+      const c = computeTeamComposition(acts, roster);
+      report(
+        "KEEP character is not needed and stays out of CORE/SUPPORT/FILLER when SAFE_TO_SPEND alone fills the team",
+        !c.core.some((x) => x.name === "FutureCarry") &&
+          !c.support.some((x) => x.name === "FutureCarry") &&
+          !c.filler.some((x) => x.name === "FutureCarry"),
+        JSON.stringify(c)
+      );
+      report(
+        "Team reaches full TEAM_SIZE using only SAFE_TO_SPEND members (no fallback needed)",
+        c.core.length + c.support.length + c.filler.length === TEAM_SIZE &&
+          [...c.core, ...c.support, ...c.filler].every((m) => m.decision === "SAFE_TO_SPEND"),
+        JSON.stringify([...c.core, ...c.support, ...c.filler])
+      );
+      report(
+        "KEEP character shows up in keptForFuture with its CharacterScore reason",
+        c.keptForFuture.length === 1 && c.keptForFuture[0].name === "FutureCarry" && c.keptForFuture[0].reason === futureCarryScore.reason,
+        JSON.stringify(c.keptForFuture)
+      );
+      report(
+        "The SAFE_TO_SPEND alternative covers the current Act's room as CORE instead",
+        c.core.length === 1 && c.core[0].name === "NowHelper",
+        JSON.stringify(c.core)
+      );
+    }
+
+    // =========================================================================
+    // 4b) When a KEEP character is the ONLY roster member who can cover a
+    //     current-Act room, they ARE used (no alternative exists) — a strong
+    //     future character is only "allowed" to be preserved, not forced to
+    //     be, when someone else can actually do the job. (Task 18: with only
+    //     2 roster members here, the fallback rule also pulls SoloPyro into
+    //     SUPPORT to avoid a needlessly under-strength team — see 8c below
+    //     for a fixture that isolates fallback-into-SUPPORT/FILLER cleanly.
+    //     This fixture stays focused on the CORE room-match question: no
+    //     Hydro candidate exists at all, so CORE simply has nobody to pick,
+    //     regardless of KEEP/SAFE_TO_SPEND.)
+    // =========================================================================
+    {
+      const acts = [act("Act 1", "Hydro"), act("Act 3", "Pyro characters have an advantage")];
+      const roster = [{ name: "SoloPyro", element: "Pyro", power: 5 }, { name: "Irrelevant", element: "Anemo", power: 3 }];
+      // Act 1 wants Hydro, nobody in roster is Hydro -> Act 1's room stays
+      // uncovered regardless (no crash, no forced pick of an unrelated
+      // element) — this exercises "no candidates for a room" cleanly.
+      const c = computeTeamComposition(acts, roster);
+      report("No Hydro in roster -> Act 1's room simply isn't covered by CORE (no crash)", c.core.length === 0, JSON.stringify(c.core));
+      report(
+        "SoloPyro (KEEP) is never used for CORE (no room it matches) — only as SUPPORT/FILLER fallback, per Task 18",
+        !c.core.some((x) => x.name === "SoloPyro"),
+        JSON.stringify(c.core)
+      );
+    }
+
+    // =========================================================================
+    // 5) Composition stays valid (no crash, no duplicate assignment, sizes
+    //    add up) when the roster has very few / unsuitable characters.
+    // =========================================================================
+    {
+      // 5a) Single low-power character, no room match at all.
+      const acts = [act("Act 1", "Hydro")];
+      const roster = [{ name: "Lone", element: "Anemo", power: 1 }];
+      const c = computeTeamComposition(acts, roster);
+      const total = c.core.length + c.support.length + c.filler.length + c.keptForFuture.length + c.unused.length;
+      report("Tiny roster: no crash, every member accounted for exactly once", total === roster.length, total);
+      report("Tiny roster: no CORE (no element matches), lands in filler or unused", c.core.length === 0, JSON.stringify(c));
+
+      // 5b) Empty roster.
+      const emptyResult = computeTeamComposition(acts, []);
+      report(
+        "Empty roster -> all buckets empty arrays, no crash",
+        emptyResult.core.length === 0 &&
+          emptyResult.support.length === 0 &&
+          emptyResult.filler.length === 0 &&
+          emptyResult.keptForFuture.length === 0 &&
+          emptyResult.unused.length === 0,
+        JSON.stringify(emptyResult)
+      );
+
+      // 5c) No plannable acts at all (empty/undefined) -> actName null, still
+      // no crash, roster just has nothing to compose around.
+      const noActsResult = computeTeamComposition([], [{ name: "X", element: "Pyro", power: 3 }]);
+      report("No acts -> actName is null", noActsResult.actName === null, noActsResult.actName);
+      report("No acts -> no crash, member ends up SUPPORT/FILLER/unused, never CORE", noActsResult.core.length === 0, JSON.stringify(noActsResult));
+
+      const undefinedActsResult = computeTeamComposition(undefined, [{ name: "X", element: "Pyro", power: 3 }]);
+      report("undefined acts -> no crash", undefinedActsResult.actName === null, undefinedActsResult.actName);
+
+      // 5d) Task 18: no one in the roster is SAFE_TO_SPEND-eligible for a
+      // slot (everyone scarce/KEEP) -> the planner must NOT leave the team
+      // empty just because everyone left is KEEP. With zero SAFE_TO_SPEND
+      // alternative, the sole KEEP candidate is used as a fallback instead.
+      const bossActs = [act("Act 1", "Hydro"), act("Act 3", "Pyro characters have an advantage")];
+      const allKeepRoster = [{ name: "OnlyPyro", element: "Pyro", power: 5 }]; // solo -> KEEP, no Hydro coverage either
+      const allKeepResult = computeTeamComposition(bossActs, allKeepRoster);
+      report(
+        "Every candidate is KEEP, no SAFE_TO_SPEND exists -> KEEP is used as fallback rather than left idle",
+        allKeepResult.core.length === 0 &&
+          allKeepResult.support.length === 1 &&
+          allKeepResult.support[0].name === "OnlyPyro" &&
+          allKeepResult.support[0].decision === "KEEP" &&
+          allKeepResult.filler.length === 0 &&
+          allKeepResult.keptForFuture.length === 0,
+        JSON.stringify(allKeepResult)
+      );
+    }
+
+    // =========================================================================
+    // 6) No character is ever assigned to more than one role, and repeat
+    //    calls with the same input are deterministic.
+    // =========================================================================
+    {
+      const acts = [act("Act 1", "Pyro characters have an advantage")];
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5 },
+        { name: "Helper", element: "Hydro", power: 3 },
+        { name: "Weak", element: "Anemo", power: 1 },
+        { name: "Extra", element: "Cryo", power: 2 },
+        { name: "Overflow", element: "Electro", power: 4 },
+      ];
+      const c1 = computeTeamComposition(acts, roster);
+      const c2 = computeTeamComposition(acts, roster);
+      const allNames = [...c1.core, ...c1.support, ...c1.filler].map((x) => x.name);
+      const uniqueNames = new Set(allNames);
+      report("No character double-assigned across CORE/SUPPORT/FILLER", allNames.length === uniqueNames.size, JSON.stringify(allNames));
+      report(
+        "Team-slot roles never exceed TEAM_SIZE total",
+        c1.core.length + c1.support.length + c1.filler.length <= TEAM_SIZE,
+        c1.core.length + c1.support.length + c1.filler.length
+      );
+      report(
+        "Deterministic: identical input -> identical composition on repeat calls",
+        JSON.stringify(c1) === JSON.stringify(c2),
+        "diff check"
+      );
+    }
+
+    // =========================================================================
+    // 7) QA fix (Task 17): CORE room-processing order must not leave a
+    //    room uncovered when a full valid assignment exists. Real wiki data
+    //    sometimes lists a room that accepts MORE than one element (see the
+    //    collectActRooms comment in app.js — "Pyro OR Hydro" as one room is
+    //    a real, previously-reported case), so a candidate can match more
+    //    than one room at once. Act 1 (current) has 2 rooms: one accepting
+    //    Pyro OR Hydro, one accepting Hydro only. "Ambi" (Hydro) alone can
+    //    cover BOTH — but only if the Hydro-only room is resolved before
+    //    (or without being blocked by) the broader Pyro-OR-Hydro room.
+    //    "PyroOnly" only matches the broader room and is forced to KEEP by
+    //    a future Boss Act (Act 3, Pyro-only, and PyroOnly is the sole Pyro
+    //    candidate in the roster) — before the fix, processing rooms in
+    //    their listed order let the broader room consume "Ambi" first,
+    //    leaving the Hydro-only room with zero candidates.
+    // =========================================================================
+    {
+      const act1 = {
+        act_name: "Act 1",
+        battles: [
+          { battle_name: "B0", variants: [{ variant_index: 1, advantage: "Pyro Elemental DMG Dealers Recommended<br>Hydro Elemental DMG Dealers Recommended" }] },
+          { battle_name: "B1", variants: [{ variant_index: 1, advantage: "Hydro Elemental DMG Dealers Recommended" }] },
+        ],
+      };
+      const act3 = act("Act 3", "Pyro Elemental DMG Dealers Recommended"); // Boss act, Pyro-only
+      const roster = [
+        { name: "Ambi", element: "Hydro", power: 3 },
+        { name: "PyroOnly", element: "Pyro", power: 5 },
+      ];
+      const c = computeTeamComposition([act1, act3], roster);
+      const hydroOnlyCovered = c.core.some(
+        (m) => (m.matchedAdvantages || []).some((a) => a === "Hydro Elemental DMG Dealers Recommended")
+      );
+      report(
+        "Narrower Hydro-only room still gets covered even though a broader Pyro-OR-Hydro room is also in play",
+        hydroOnlyCovered,
+        JSON.stringify(c.core)
+      );
+      report(
+        "PyroOnly is correctly NOT force-used for CORE — Ambi alone covers both current-Act rooms",
+        c.core.every((m) => m.name !== "PyroOnly"),
+        JSON.stringify(c.core)
+      );
+      report(
+        "PyroOnly (KEEP) still ends up on the team as a SUPPORT/FILLER fallback (Task 18) since it's the only other roster member — not stranded idle",
+        (c.support.some((m) => m.name === "PyroOnly") || c.filler.some((m) => m.name === "PyroOnly")) &&
+          c.keptForFuture.length === 0,
+        JSON.stringify({ support: c.support, filler: c.filler, keptForFuture: c.keptForFuture })
+      );
+    }
+
+    // =========================================================================
+    // 8) Task 18 — KEEP = "prefer to preserve", NOT "forbidden to use".
+    //    SAFE_TO_SPEND is always preferred when it can satisfy the slot;
+    //    KEEP is used as a fallback only when necessary, and the planner
+    //    must never recommend an empty/under-strength team simply because
+    //    everyone left is KEEP.
+    // =========================================================================
+
+    // 8a) All candidates are KEEP, but a valid (non-empty, non-crashing)
+    // team can still be formed from them — nobody has an alternative, so
+    // fallback fills every slot the roster can support.
+    {
+      // 3 future Boss Acts, each wanting a distinct element only ONE roster
+      // member provides -> all 3 are scored KEEP (scarce future coverage).
+      const acts = [
+        act("Act 1", "Geo characters have an advantage"), // current Act: nobody covers Geo -> CORE stays empty
+        act("Act 3", "Pyro characters have an advantage"),
+        act("Act 6", "Hydro characters have an advantage"),
+        act("Act 8", "Anemo characters have an advantage"),
+      ];
+      const roster = [
+        { name: "SoloPyro", element: "Pyro", power: 4 },
+        { name: "SoloHydro", element: "Hydro", power: 4 },
+        { name: "SoloAnemo", element: "Anemo", power: 4 },
+      ];
+      const scores = computeRosterScores(acts, roster);
+      report(
+        "Sanity: all 3 candidates are scored KEEP (each solo future Boss coverage)",
+        scores.every((s) => s.decision === "KEEP"),
+        JSON.stringify(scores.map((s) => [s.name, s.decision]))
+      );
+
+      const c = computeTeamComposition(acts, roster);
+      const teamSize = c.core.length + c.support.length + c.filler.length;
+      report(
+        "All-KEEP roster still produces a non-empty team (fallback fills SUPPORT/FILLER)",
+        teamSize === roster.length,
+        JSON.stringify({ core: c.core, support: c.support, filler: c.filler })
+      );
+      report(
+        "Nobody is left stranded in keptForFuture when they were actually usable as fallback",
+        c.keptForFuture.length === 0,
+        JSON.stringify(c.keptForFuture)
+      );
+    }
+
+    // 8b) SAFE_TO_SPEND is preferred over KEEP for the SAME role (SUPPORT)
+    // even when a KEEP candidate has higher power — decision priority beats
+    // raw power in compositionCandidateSort. Enough SAFE_TO_SPEND members
+    // exist here to fill all of TEAM_SIZE on their own, so this isolates
+    // "preferred when it CAN satisfy the slot" from the separate fallback
+    // behavior (8c below) — KeepCarry should never be touched.
+    {
+      const acts = [act("Act 1", "Geo characters have an advantage"), act("Act 3", "Pyro characters have an advantage")];
+      const roster = [
+        { name: "SafeHelper", element: "Anemo", power: 3 },
+        { name: "SafeHelper2", element: "Cryo", power: 3 },
+        { name: "SafeHelper3", element: "Electro", power: 3 },
+        { name: "SafeHelper4", element: "Dendro", power: 3 }, // 4 SAFE_TO_SPEND = TEAM_SIZE on their own
+        { name: "KeepCarry", element: "Pyro", power: 5 }, // solo Pyro -> KEEP, HIGHER power than every SAFE_TO_SPEND member
+      ];
+      const c = computeTeamComposition(acts, roster);
+      const teamNames = [...c.core, ...c.support, ...c.filler].map((m) => m.name);
+      report(
+        "SAFE_TO_SPEND members fill every team slot even though KeepCarry has higher power",
+        teamNames.length === TEAM_SIZE && !teamNames.includes("KeepCarry") && teamNames.every((n) => n.startsWith("SafeHelper")),
+        JSON.stringify(teamNames)
+      );
+      report(
+        "The higher-power KEEP character is preserved, not pulled in just because it's stronger",
+        c.keptForFuture.some((x) => x.name === "KeepCarry"),
+        JSON.stringify(c.keptForFuture)
+      );
+    }
+
+    // 8c) KEEP is used as fallback when necessary — SAFE_TO_SPEND alone
+    // cannot fill TEAM_SIZE, so KEEP members round out the remaining slots
+    // instead of leaving the team under-strength.
+    {
+      const acts = [act("Act 1", "Geo characters have an advantage"), act("Act 3", "Pyro characters have an advantage"), act("Act 6", "Hydro characters have an advantage")];
+      const roster = [
+        { name: "SafeOnly", element: "Anemo", power: 3 }, // the only SAFE_TO_SPEND member
+        { name: "KeepPyro", element: "Pyro", power: 4 }, // solo Pyro -> KEEP
+        { name: "KeepHydro", element: "Hydro", power: 4 }, // solo Hydro -> KEEP
+      ];
+      const c = computeTeamComposition(acts, roster);
+      const teamNames = [...c.core, ...c.support, ...c.filler].map((m) => m.name);
+      report(
+        "Team uses all 3 members (1 SAFE_TO_SPEND + 2 KEEP fallback) instead of stopping at 1",
+        teamNames.length === 3 && teamNames.includes("KeepPyro") && teamNames.includes("KeepHydro"),
+        JSON.stringify(teamNames)
+      );
+      report(
+        "No one is stranded in keptForFuture when they were actually used as fallback",
+        c.keptForFuture.length === 0,
+        JSON.stringify(c.keptForFuture)
+      );
+    }
+
+    // 8d) KEEP is NOT unnecessarily consumed when enough SAFE_TO_SPEND
+    // alternatives exist to fill the whole team on their own.
+    {
+      const acts = [act("Act 1", "Geo characters have an advantage"), act("Act 3", "Pyro characters have an advantage")];
+      const roster = [
+        { name: "Keep1", element: "Pyro", power: 5 }, // solo Pyro -> KEEP
+        { name: "Safe1", element: "Anemo", power: 3 },
+        { name: "Safe2", element: "Cryo", power: 3 },
+        { name: "Safe3", element: "Electro", power: 3 },
+        { name: "Safe4", element: "Dendro", power: 3 }, // 4 SAFE_TO_SPEND members = TEAM_SIZE on their own
+      ];
+      const c = computeTeamComposition(acts, roster);
+      const teamNames = [...c.core, ...c.support, ...c.filler].map((m) => m.name);
+      report(
+        "4 SAFE_TO_SPEND members alone fill TEAM_SIZE — KEEP character is not touched",
+        teamNames.length === TEAM_SIZE && !teamNames.includes("Keep1"),
+        JSON.stringify(teamNames)
+      );
+      report(
+        "KEEP character correctly stays in keptForFuture, not consumed unnecessarily",
+        c.keptForFuture.length === 1 && c.keptForFuture[0].name === "Keep1",
+        JSON.stringify(c.keptForFuture)
+      );
+    }
+
+    window.__testsDone = true;
+  </script>
+</body>
+</html>
