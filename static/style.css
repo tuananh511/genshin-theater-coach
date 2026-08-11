@@ -633,6 +633,33 @@ button {
   color: #3a3a3c;
 }
 
+/* Phase 2.6.1: Combat Role select — same visual treatment as
+   .roster-list__power (both are in-place-editable permanent roster
+   fields), kept as its own class so the two can diverge later without
+   coupling. */
+.roster-list__combat-role {
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 6px;
+  background: #fff;
+  font-size: 11.5px;
+  padding: 2px 4px;
+  color: #3a3a3c;
+}
+
+/* Phase 2.6.1: Combat Role badge on Coach recommendation rows — visually
+   distinct from role-badge (Coach Role: CORE/SUPPORT/FILLER) and
+   decision-badge (KEEP/SAFE TO SPEND) on purpose, since it is a different
+   concept from both. */
+.combat-role-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 980px;
+  background: #eef0ff;
+  color: #4340c4;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .team-plan__empty {
   font-size: 13px;
   color: #86868b;

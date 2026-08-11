@@ -383,6 +383,43 @@ function renderActs(container, acts) {
 //     all, vs. a matching character exists but got prioritized for a more
 //     important Act instead) so the player can still override by hand.
 
+// Phase 2.6.1: Combat Role — an explicit, user-set description of what a
+// character FUNDAMENTALLY does in combat (Main DPS / Sub DPS / Support /
+// Flex). This is deliberately a PERMANENT roster field (same storage as
+// `power`/`element`/`reserve`/`starting`), separate from — and never
+// auto-derived into — "Coach Role" (CORE/SUPPORT/FILLER, see
+// computeTeamComposition below), which is the character's role in THIS
+// Act's recommended team and can already differ run to run.
+//
+// Per the task spec: Combat Role is an INPUT to composition, not a forced
+// mapping — a "Support" character can still become CORE (they cover a
+// room), and a "Main DPS" character can still end up in the SUPPORT/FILLER
+// bucket (that bucket is a power-tier slot, not a job title) if that is
+// genuinely the best assignment. See compositionCandidateSort below for the
+// one place this field is actually read.
+//
+// Declared here (before compositionCandidateSort/COMBAT_ROLE_TIEBREAK
+// below, which reference COMBAT_ROLE_UNASSIGNED at module-evaluation time)
+// rather than alongside the other roster-field constants (power, further
+// down this file) — top-level `const` is not hoisted the way `function` is,
+// so a later declaration would be a real TDZ bug here, not just a style
+// choice.
+const COMBAT_ROLES = ["Main DPS", "Sub DPS", "Support", "Flex"];
+// Explicit "no data yet" state (requirement: don't silently assert a role
+// for characters saved before this field existed) — a real, visible value
+// distinct from any of the 4 real roles above, never treated as a
+// preference for or against any Coach Role bucket.
+const COMBAT_ROLE_UNASSIGNED = "Unassigned";
+
+/** Coerce any raw `combatRole` value (missing, wrong type, an old/typo'd
+ * string, ...) into one of the 4 known roles or the explicit "Unassigned"
+ * fallback — mirrors normalizePower's "never throw, never lose the rest of
+ * the member" contract. Never guesses a real role from other fields (name,
+ * element, ...) — see module comment above. */
+function normalizeCombatRole(rawCombatRole) {
+  return COMBAT_ROLES.includes(rawCombatRole) ? rawCombatRole : COMBAT_ROLE_UNASSIGNED;
+}
+
 const BOSS_ACT_NAMES = new Set(["Act 3", "Act 6", "Act 8", "Act 10"]);
 const TEAM_SIZE = 4;
 
@@ -1003,6 +1040,37 @@ function computeRosterScores(acts, roster, currentActIndex = DEFAULT_CURRENT_ACT
  * 14), no new threshold invented. */
 const COMPOSITION_FILLER_POWER = SCORE_LOW_POWER;
 
+// Phase 2.6.2 semantic fix: last-resort tiebreak only (see
+// compositionCandidateSort) — lower number sorts first. Applied identically
+// in BOTH the CORE room-coverage pass and the generic SUPPORT/FILLER fill
+// loop: when two candidates are otherwise perfectly tied (same
+// SAFE_TO_SPEND/KEEP decision, same opportunity cost, same power), the one
+// whose Combat Role is "more of a main damage job" wins the slot —
+// Main DPS > Sub DPS > Flex > Support > Unassigned. This is the fix for the
+// original bug report: a character explicitly marked Combat Role = Main DPS
+// (e.g. Skirk) should not lose a tied CORE slot to a Support-tagged
+// character just because CORE used to ignore this field entirely.
+//
+// This can NEVER promote a candidate ahead of one that wins on
+// decision/opportunityCost/power (it only runs when those are already
+// equal) — Combat Role is a preference/tiebreak only, never a hard gate:
+//   - A Support character can still win CORE when it has the better
+//     decision/opportunity-cost/power, or is the only suitable candidate
+//     (see E3/E7/E8 in test-combat-role.html).
+//   - A Main DPS can still end up in SUPPORT/FILLER (that bucket is a
+//     power-tier slot, not a job title) when that's genuinely the best
+//     assignment (see E4 in test-combat-role.html).
+// And Combat Role is never read as if it WERE Coach Role: `take()` below
+// always carries the user's own combatRole through unchanged, regardless of
+// which bucket (CORE/SUPPORT/FILLER) the candidate actually lands in.
+const COMBAT_ROLE_TIEBREAK = {
+  "Main DPS": 0,
+  "Sub DPS": 1,
+  Flex: 2,
+  Support: 3,
+  [COMBAT_ROLE_UNASSIGNED]: 4,
+};
+
 /** Deterministic ordering for who fills a composition slot next: prefer
  * SAFE_TO_SPEND over KEEP (Task 18: preference, not prohibition — a KEEP
  * candidate can still reach index 0 and get picked when no SAFE_TO_SPEND
@@ -1010,14 +1078,29 @@ const COMPOSITION_FILLER_POWER = SCORE_LOW_POWER;
  * (Task 18: among same-decision candidates — mainly relevant within the
  * KEEP group, since a SAFE_TO_SPEND character's opportunityCost is always
  * 0 by construction — prefer spending the one that costs least first),
- * then higher power, then name — so repeat calls on the same input always
- * agree. */
+ * then higher power, then Combat Role preference, then name — so repeat
+ * calls on the same input always agree.
+ *
+ * Phase 2.6.2: Combat Role (Main DPS > Sub DPS > Flex > Support >
+ * Unassigned, see COMBAT_ROLE_TIEBREAK doc above) is now checked in BOTH
+ * the CORE room-coverage pass and the generic SUPPORT/FILLER fill loop —
+ * always after decision/opportunityCost/power, always before the final name
+ * tiebreak, so it can only ever decide between candidates every
+ * higher-priority rule already considers equivalent. Previously this field
+ * was read only by the fill loop (and with the opposite preference order) —
+ * see PROJECT_MEMORY.md / Phase 2.6.2 for why: CORE ignoring Combat Role
+ * entirely let a character explicitly marked Main DPS lose a tied CORE slot
+ * to a Support-tagged character, which under-used the very field this was
+ * built for. */
 function compositionCandidateSort(a, b) {
   const aKeep = a.score.decision === "KEEP" ? 1 : 0;
   const bKeep = b.score.decision === "KEEP" ? 1 : 0;
   if (aKeep !== bKeep) return aKeep - bKeep;
   if (a.score.opportunityCost !== b.score.opportunityCost) return a.score.opportunityCost - b.score.opportunityCost;
   if (a.score.power !== b.score.power) return b.score.power - a.score.power;
+  const aRole = COMBAT_ROLE_TIEBREAK[normalizeCombatRole(a.member.combatRole)];
+  const bRole = COMBAT_ROLE_TIEBREAK[normalizeCombatRole(b.member.combatRole)];
+  if (aRole !== bRole) return aRole - bRole;
   return a.member.name.localeCompare(b.member.name);
 }
 
@@ -1100,6 +1183,12 @@ function computeTeamComposition(
     bucket.push({
       name: entry.member.name,
       role,
+      // Phase 2.6.1: carried through for display only — see the module
+      // comment above compositionCandidateSort for the one place this
+      // field actually influences a decision (a tiebreak, never this
+      // `role` value itself). Never derived FROM `role` — this is always
+      // the user's own input, unchanged by which bucket they landed in.
+      combatRole: normalizeCombatRole(entry.member.combatRole),
       power: entry.score.power,
       decision: entry.score.decision,
       reason: entry.score.reason,
@@ -1122,10 +1211,10 @@ function computeTeamComposition(
   // candidates) avoids that: a room with only 1 possible candidate is
   // always assigned before a room that could be covered by several. This
   // changes room *processing order* only — the per-room candidate ranking
-  // (compositionCandidateSort: SAFE_TO_SPEND over KEEP, then power, then
-  // name) is unchanged, so requirement 5 ("KEEP only forced when the sole
-  // match") still holds, just resolved correctly regardless of room order
-  // in the source data.
+  // (compositionCandidateSort: SAFE_TO_SPEND over KEEP, then opportunity
+  // cost, then power, then Combat Role preference, then name) is unchanged,
+  // so requirement 5 ("KEEP only forced when the sole match") still holds,
+  // just resolved correctly regardless of room order in the source data.
   if (currentAct) {
     const rooms = currentAct.rooms;
     const coveredRoomIdx = new Set();
@@ -1178,7 +1267,9 @@ function computeTeamComposition(
   // just the picked member's power tier — "meaningful power" (SUPPORT) or
   // not (FILLER) — decided after picking, not a separate search phase.
   while (core.length + support.length + filler.length < TEAM_SIZE) {
-    const candidates = pool.filter((e) => !used.has(e.member.name)).sort(compositionCandidateSort);
+    const candidates = pool
+      .filter((e) => !used.has(e.member.name))
+      .sort(compositionCandidateSort);
     if (candidates.length === 0) break;
     const picked = candidates[0];
     const role = picked.score.power > COMPOSITION_FILLER_POWER ? "SUPPORT" : "FILLER";
@@ -1194,7 +1285,13 @@ function computeTeamComposition(
   const unused = [];
   for (const entry of pool) {
     if (used.has(entry.member.name)) continue;
-    const row = { name: entry.member.name, power: entry.score.power, decision: entry.score.decision, reason: entry.score.reason };
+    const row = {
+      name: entry.member.name,
+      combatRole: normalizeCombatRole(entry.member.combatRole),
+      power: entry.score.power,
+      decision: entry.score.decision,
+      reason: entry.score.reason,
+    };
     if (entry.score.decision === "KEEP") keptForFuture.push(row);
     else unused.push(row);
   }
@@ -1218,6 +1315,7 @@ function computeTeamComposition(
     const s = scoreByName.get(member.name);
     const row = {
       name: member.name,
+      combatRole: normalizeCombatRole(member.combatRole),
       power: s ? s.power : normalizePower(member.power),
       decision: s ? s.decision : null,
       reason: exhausted
@@ -1418,6 +1516,18 @@ function buildCoachMemberRow(entry) {
   name.textContent = `${entry.name} (★${entry.power})`;
   li.appendChild(name);
 
+  // Phase 2.6.1: Combat Role shown alongside — but only when the user has
+  // actually set one. "Unassigned" is intentionally NOT rendered as a badge
+  // (nothing to show yet is not the same as "assigned Unassigned"), keeping
+  // the row identical to before this phase for any roster member that
+  // hasn't been given a Combat Role.
+  if (entry.combatRole && entry.combatRole !== COMBAT_ROLE_UNASSIGNED) {
+    const combatRoleBadge = document.createElement("span");
+    combatRoleBadge.className = "combat-role-badge";
+    combatRoleBadge.textContent = entry.combatRole;
+    li.appendChild(combatRoleBadge);
+  }
+
   const decisionBadge = document.createElement("span");
   const isKeep = entry.decision === "KEEP";
   decisionBadge.className = `decision-badge decision-badge--${isKeep ? "keep" : "safe"}`;
@@ -1447,6 +1557,14 @@ function buildCoachSideRow(entry) {
   name.className = "coach__member-name";
   name.textContent = `${entry.name} (★${entry.power})`;
   li.appendChild(name);
+
+  // Phase 2.6.1: same "only show when actually set" rule as buildCoachMemberRow.
+  if (entry.combatRole && entry.combatRole !== COMBAT_ROLE_UNASSIGNED) {
+    const combatRoleBadge = document.createElement("span");
+    combatRoleBadge.className = "combat-role-badge";
+    combatRoleBadge.textContent = entry.combatRole;
+    li.appendChild(combatRoleBadge);
+  }
 
   const decisionBadge = document.createElement("span");
   const isKeep = entry.decision === "KEEP";
@@ -1630,13 +1748,19 @@ function normalizePower(rawPower) {
   return n;
 }
 
+// Phase 2.6.1: Combat Role constants/normalizer moved earlier in this file
+// (right after BOSS_ACT_NAMES/TEAM_SIZE) — see the comment there for why
+// (compositionCandidateSort references COMBAT_ROLE_UNASSIGNED at
+// module-evaluation time, so it must be declared before that point).
+
 /** Migrate 1 raw roster member (possibly saved by a version of this app
- * from before `power` existed, or hand-edited localStorage) into the
- * current shape. Only ever adds/fixes `power` — every other field the
- * member already had (name/element/reserve/starting/anything future code
- * adds) passes through untouched, so this can never silently drop data. */
+ * from before `power`/`combatRole` existed, or hand-edited localStorage)
+ * into the current shape. Only ever adds/fixes `power`/`combatRole` —
+ * every other field the member already had (name/element/reserve/starting/
+ * anything future code adds) passes through untouched, so this can never
+ * silently drop data. */
 function migrateRosterMember(raw) {
-  return { ...raw, power: normalizePower(raw.power) };
+  return { ...raw, power: normalizePower(raw.power), combatRole: normalizeCombatRole(raw.combatRole) };
 }
 
 // Task 9.8: character DB (GET /api/characters) for name-autocomplete +
@@ -2089,8 +2213,10 @@ function renderRoster(container, list) {
 
     const label = document.createElement("span");
     label.className = "roster-list__label";
+    const combatRole = normalizeCombatRole(member.combatRole);
     label.textContent =
       `${member.name} · ${member.element}` +
+      `${combatRole !== COMBAT_ROLE_UNASSIGNED ? ` · ${combatRole}` : ""}` +
       `${member.starting ? " · có sẵn từ đầu" : ""}` +
       `${member.reserve ? " · giữ cho Boss" : ""}`;
     li.appendChild(label);
@@ -2112,6 +2238,33 @@ function renderRoster(container, list) {
       saveRosterToStorage();
     });
     li.appendChild(powerSelect);
+
+    // Phase 2.6.1: Combat Role editable in place, same convention as
+    // powerSelect above — permanent roster field, saved immediately on
+    // change, read only as an explainable tiebreak by compositionCandidateSort
+    // (see that function's doc) so changing it here can shift WHICH tied
+    // candidate fills a SUPPORT/FILLER slot next time the Coach recalculates,
+    // but never forces a specific Coach Role by itself.
+    const combatRoleSelect = document.createElement("select");
+    combatRoleSelect.className = "roster-list__combat-role";
+    combatRoleSelect.setAttribute("aria-label", `Combat Role của ${member.name}`);
+    const unassignedOpt = document.createElement("option");
+    unassignedOpt.value = COMBAT_ROLE_UNASSIGNED;
+    unassignedOpt.textContent = COMBAT_ROLE_UNASSIGNED;
+    combatRoleSelect.appendChild(unassignedOpt);
+    for (const role of COMBAT_ROLES) {
+      const opt = document.createElement("option");
+      opt.value = role;
+      opt.textContent = role;
+      combatRoleSelect.appendChild(opt);
+    }
+    combatRoleSelect.value = normalizeCombatRole(member.combatRole);
+    combatRoleSelect.addEventListener("change", () => {
+      member.combatRole = normalizeCombatRole(combatRoleSelect.value);
+      saveRosterToStorage();
+      refreshRosterUi();
+    });
+    li.appendChild(combatRoleSelect);
 
     const removeBtn = document.createElement("button");
     removeBtn.type = "button";
@@ -2300,6 +2453,7 @@ if (typeof document !== "undefined" && document.getElementById("btn-refresh")) {
       const reserveEl = document.getElementById("roster-input-reserve");
       const startingEl = document.getElementById("roster-input-starting");
       const powerEl = document.getElementById("roster-input-power");
+      const combatRoleEl = document.getElementById("roster-input-combat-role");
       const name = nameEl.value.trim();
       const element = elementEl.value.trim();
       if (!name || !element) return;
@@ -2309,6 +2463,7 @@ if (typeof document !== "undefined" && document.getElementById("btn-refresh")) {
         reserve: reserveEl.checked,
         starting: startingEl ? startingEl.checked : false,
         power: normalizePower(powerEl ? powerEl.value : POWER_DEFAULT),
+        combatRole: normalizeCombatRole(combatRoleEl ? combatRoleEl.value : COMBAT_ROLE_UNASSIGNED),
       });
       saveRosterToStorage();
       rosterForm.reset();

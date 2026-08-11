@@ -67,6 +67,11 @@
         Act 3, 6, 8, 10 (4 Act Boss thật của Theater) thay vì dùng sớm.
         Power (★1–5) là mức bạn tự đánh giá build hiện tại của nhân vật đó
         mạnh cỡ nào — hiện tại chỉ lưu lại, gợi ý team chưa dùng số này.
+        Combat Role (Main DPS/Sub DPS/Support/Flex) là vai trò THẬT của nhân
+        vật đó trong combat, do bạn tự chọn — khác với "Coach Role"
+        (CORE/SUPPORT/FILLER) là vai trò Coach gợi ý cho Act hiện tại; một
+        nhân vật Combat Role = Support vẫn có thể được gợi ý làm CORE nếu Act
+        thật sự cần, và ngược lại.
       </p>
 
       <form class="roster-form" id="roster-form">
@@ -80,6 +85,17 @@
           <option value="3" selected>★3</option>
           <option value="4">★4</option>
           <option value="5">★5</option>
+        </select>
+        <!-- Phase 2.6.1: Combat Role — what the character fundamentally does
+             in combat (Main DPS/Sub DPS/Support/Flex), separate from Coach
+             Role (CORE/SUPPORT/FILLER). "Unassigned" (no data yet) is the
+             default and an explicit, visible option, not silently assumed. -->
+        <select id="roster-input-combat-role" class="roster-form__input roster-form__input--narrow" aria-label="Combat Role">
+          <option value="Unassigned" selected>Combat Role: Unassigned</option>
+          <option value="Main DPS">Main DPS</option>
+          <option value="Sub DPS">Sub DPS</option>
+          <option value="Support">Support</option>
+          <option value="Flex">Flex</option>
         </select>
         <label class="roster-form__checkbox">
           <input type="checkbox" id="roster-input-starting" />

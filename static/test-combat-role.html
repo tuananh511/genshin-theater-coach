@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2.6.1 — test Combat Role (schema, migration, UI, composition tiebreak)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+    #roster-fixture { display: none; } /* hidden container app.js renders into; not the real page */
+  </style>
+</head>
+<body>
+  <h1>Phase 2.6.1 — Test Combat Role (fixture cố định, không gọi API/localStorage thật của trình duyệt)</h1>
+  <div id="results"></div>
+
+  <!-- Container renderRoster() renders into. Hidden — test harness only. -->
+  <ul id="roster-fixture"></ul>
+
+  <!-- app.js as a classic script exposes normalizeCombatRole/migrateRosterMember/
+       computeTeamComposition/renderRoster etc. at top-level scope. This page
+       has no #btn-refresh, so the DOM auto-wire block at the bottom of app.js
+       (real fetch, real event listeners) stays inert here — same convention
+       as test-roster.html/test-team-composition.html. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    /** Same fixture helper shape as test-team-composition.html's act(). */
+    function act(name, advantage, battleNames = ["B0"]) {
+      return {
+        act_name: name,
+        battles: battleNames.map((battle_name) => ({
+          battle_name,
+          variants: [{ variant_index: 1, advantage }],
+        })),
+      };
+    }
+    /** Single Act, no Boss further ahead -> futureBossValue is always 0 for
+     * everyone, so every character's decision is SAFE_TO_SPEND and
+     * opportunityCost is always 0 — isolates the behaviour under test
+     * (CORE room-coverage / SUPPORT-FILLER fill-loop / Combat Role
+     * tiebreak) from KEEP-preservation, exactly like test-team-composition.html. */
+    const NO_FUTURE_ACTS = (advantage) => [act("Act 1", advantage)];
+
+    // =========================================================================
+    // A) normalizeCombatRole — valid inputs pass through, everything else
+    //    (missing, wrong type, unknown string) falls back to the explicit
+    //    "Unassigned" state, never a guessed real role.
+    // =========================================================================
+    {
+      for (const role of COMBAT_ROLES) {
+        report(`normalizeCombatRole("${role}") === "${role}"`, normalizeCombatRole(role) === role);
+      }
+      report("normalizeCombatRole(undefined) -> Unassigned", normalizeCombatRole(undefined) === COMBAT_ROLE_UNASSIGNED);
+      report("normalizeCombatRole(null) -> Unassigned", normalizeCombatRole(null) === COMBAT_ROLE_UNASSIGNED);
+      report("normalizeCombatRole('') -> Unassigned", normalizeCombatRole("") === COMBAT_ROLE_UNASSIGNED);
+      report(
+        "normalizeCombatRole('Healer') -> Unassigned (chuỗi lạ không được đoán thành role thật)",
+        normalizeCombatRole("Healer") === COMBAT_ROLE_UNASSIGNED
+      );
+      report("normalizeCombatRole(123) -> Unassigned (sai kiểu)", normalizeCombatRole(123) === COMBAT_ROLE_UNASSIGNED);
+    }
+
+    // =========================================================================
+    // B) migrateRosterMember — adds/fixes combatRole the same way it already
+    //    does for power; never drops other fields; never invents a real role.
+    // =========================================================================
+    {
+      const raw = { name: "A", element: "Pyro", reserve: true, starting: false, power: 4 };
+      const migrated = migrateRosterMember(raw);
+      report(
+        "migrateRosterMember: member cũ (không có combatRole) -> combatRole = Unassigned, không silently gán role thật",
+        migrated.combatRole === COMBAT_ROLE_UNASSIGNED,
+        JSON.stringify(migrated)
+      );
+      report(
+        "migrateRosterMember: giữ nguyên mọi field cũ khác + power (Task 13 không bị ảnh hưởng)",
+        migrated.name === "A" && migrated.element === "Pyro" && migrated.reserve === true && migrated.power === 4
+      );
+
+      const rawWithRole = { name: "Skirk", element: "Cryo", power: 5, combatRole: "Main DPS" };
+      const migratedRole = migrateRosterMember(rawWithRole);
+      report("migrateRosterMember: combatRole hợp lệ ('Main DPS') giữ nguyên", migratedRole.combatRole === "Main DPS");
+
+      const rawBadRole = { name: "B", element: "Hydro", combatRole: "Tank" };
+      const migratedBadRole = migrateRosterMember(rawBadRole);
+      report(
+        "migrateRosterMember: combatRole lạ ('Tank', không có trong 4 role) -> Unassigned, không giữ giá trị sai",
+        migratedBadRole.combatRole === COMBAT_ROLE_UNASSIGNED
+      );
+    }
+
+    // =========================================================================
+    // C) loadRosterFromStorage — real migration through the real storage key
+    //    + real localStorage (Requirement 2: existing saved rosters without
+    //    Combat Role migrate safely). Backup/restore around the test so this
+    //    file never clobbers a real saved roster if opened on the same origin.
+    // =========================================================================
+    {
+      const backup = window.localStorage.getItem("gtc_roster_v1");
+      try {
+        // Old-format roster (as if saved before Phase 2.6.1): has `power`
+        // (Task 13) but no `combatRole` at all.
+        window.localStorage.setItem(
+          "gtc_roster_v1",
+          JSON.stringify([
+            { name: "Người chơi cũ 1", element: "Anemo", reserve: false, starting: true, power: 3 },
+            { name: "Người chơi cũ 2", element: "Geo", reserve: true, starting: false, power: 4 },
+          ])
+        );
+        const migrated = loadRosterFromStorage();
+        report(
+          "loadRosterFromStorage: roster cũ (không có combatRole) migrate xong vẫn còn đủ 2 member",
+          migrated.length === 2,
+          JSON.stringify(migrated)
+        );
+        report(
+          "loadRosterFromStorage: mọi member cũ nhận combatRole = Unassigned, không throw, không mất dữ liệu",
+          migrated.every((m) => m.combatRole === COMBAT_ROLE_UNASSIGNED)
+        );
+        report(
+          "loadRosterFromStorage: power (Task 13) không bị Phase 2.6.1 ảnh hưởng",
+          migrated[0].power === 3 && migrated[1].power === 4
+        );
+
+        // Mixed roster: 1 valid combatRole, 1 invalid, 1 missing.
+        window.localStorage.setItem(
+          "gtc_roster_v1",
+          JSON.stringify([
+            { name: "Valid", element: "Pyro", power: 5, combatRole: "Support" },
+            { name: "Invalid", element: "Hydro", power: 3, combatRole: "Tank" },
+            { name: "Missing", element: "Dendro", power: 2 },
+          ])
+        );
+        const mixed = loadRosterFromStorage();
+        report("loadRosterFromStorage: combatRole hợp lệ ('Support') giữ nguyên sau khi load", mixed[0].combatRole === "Support");
+        report(
+          "loadRosterFromStorage: combatRole lạ ('Tank') -> Unassigned",
+          mixed[1].combatRole === COMBAT_ROLE_UNASSIGNED
+        );
+        report(
+          "loadRosterFromStorage: member thiếu hẳn field combatRole -> Unassigned",
+          mixed[2].combatRole === COMBAT_ROLE_UNASSIGNED
+        );
+        report("loadRosterFromStorage: không mất member nào dù có combatRole hỏng (vẫn đủ 3)", mixed.length === 3);
+      } finally {
+        if (backup === null) window.localStorage.removeItem("gtc_roster_v1");
+        else window.localStorage.setItem("gtc_roster_v1", backup);
+      }
+    }
+
+    // =========================================================================
+    // D) renderRoster — Combat Role <select> rendered + editable per row,
+    //    persists through the real saveRosterToStorage() (Requirement 4/5).
+    // =========================================================================
+    {
+      const container = document.getElementById("roster-fixture");
+      const backup = window.localStorage.getItem("gtc_roster_v1");
+      const previousGlobalRoster = roster;
+      try {
+        const list = [
+          { name: "Skirk", element: "Cryo", reserve: false, starting: true, power: 5, combatRole: "Main DPS" },
+          { name: "Người chơi cũ", element: "Dendro", reserve: true, starting: false, power: 3 }, // no combatRole on purpose
+        ];
+        roster = list;
+        renderRoster(container, list);
+
+        const selects = container.querySelectorAll(".roster-list__combat-role");
+        report("renderRoster: mỗi member trong list có đúng 1 <select> Combat Role", selects.length === 2);
+        report("renderRoster: member có combatRole ('Main DPS') hiển thị đúng giá trị trong <select>", selects[0].value === "Main DPS");
+        report(
+          "renderRoster: member không có combatRole hiển thị Unassigned, không phải chuỗi rỗng/undefined",
+          selects[1].value === COMBAT_ROLE_UNASSIGNED
+        );
+        report(
+          "renderRoster: mỗi <select> Combat Role có đủ 5 option (Unassigned + 4 role thật)",
+          selects[0].options.length === 5
+        );
+
+        // Simulate the user changing Combat Role for the second member via the UI.
+        selects[1].value = "Support";
+        selects[1].dispatchEvent(new Event("change"));
+        report("Đổi Combat Role qua <select> cập nhật đúng field combatRole trên chính member object", list[1].combatRole === "Support");
+
+        const saved = JSON.parse(window.localStorage.getItem("gtc_roster_v1") || "[]");
+        report(
+          "Đổi Combat Role qua <select> gọi saveRosterToStorage() thật, localStorage phản ánh giá trị mới (Requirement 5: persist)",
+          Array.isArray(saved) && saved[1] && saved[1].combatRole === "Support",
+          JSON.stringify(saved)
+        );
+      } finally {
+        roster = previousGlobalRoster;
+        if (backup === null) window.localStorage.removeItem("gtc_roster_v1");
+        else window.localStorage.setItem("gtc_roster_v1", backup);
+      }
+    }
+
+    // =========================================================================
+    // E) Composition — Phase 2.6.2 semantics: Combat Role is a
+    //    preference/tiebreak in BOTH the CORE room-coverage pass and the
+    //    SUPPORT/FILLER fill loop (Main DPS > Sub DPS > Flex > Support >
+    //    Unassigned), applied only after SAFE_TO_SPEND-vs-KEEP, opportunity
+    //    cost, and power are already tied — and it is never hard-mapped to
+    //    Coach Role (CORE/SUPPORT/FILLER stays the composition algorithm's
+    //    own output).
+    // =========================================================================
+
+    // E1) A Main DPS (Skirk) covering the current Act's room becomes CORE —
+    //     the exact scenario named in the task (must still work once
+    //     combatRole exists on the member).
+    {
+      const roster = [
+        { name: "Skirk", element: "Cryo", power: 5, combatRole: "Main DPS" },
+        { name: "Offbeat", element: "Anemo", power: 2, combatRole: "Flex" },
+      ];
+      const c = computeTeamComposition(NO_FUTURE_ACTS("Cryo characters have an advantage"), roster);
+      report(
+        "E1: Main DPS (Skirk) khớp room hiện tại -> CORE",
+        c.core.length === 1 && c.core[0].name === "Skirk" && c.core[0].role === "CORE",
+        JSON.stringify(c.core)
+      );
+      report(
+        "E1: entry CORE có mang combatRole để hiển thị (không bị bỏ qua khi thread qua output)",
+        c.core[0].combatRole === "Main DPS"
+      );
+    }
+
+    // E2) A Main DPS whose element matches the room's advantage is NEVER
+    //     routed to SUPPORT via that match — the CORE room-coverage pass
+    //     only ever assigns "CORE", regardless of combatRole. Locks the
+    //     exact wording of requirement 7.
+    {
+      const roster = [{ name: "Skirk", element: "Cryo", power: 5, combatRole: "Main DPS" }];
+      const c = computeTeamComposition(NO_FUTURE_ACTS("Cryo characters have an advantage"), roster);
+      report(
+        "E2: Main DPS khớp advantage -> role luôn là CORE, không bao giờ là SUPPORT (dù chỉ có 1 candidate)",
+        c.core.some((e) => e.name === "Skirk" && e.role === "CORE") && !c.support.some((e) => e.name === "Skirk"),
+        JSON.stringify(c)
+      );
+    }
+
+    // E3) A Support character can still become CORE when the team context
+    //     genuinely requires it (they're the one covering the room).
+    {
+      const roster = [
+        { name: "Escoffier", element: "Hydro", power: 4, combatRole: "Support" },
+        { name: "Offbeat", element: "Anemo", power: 2, combatRole: "Flex" },
+      ];
+      const c = computeTeamComposition(NO_FUTURE_ACTS("Hydro characters have an advantage"), roster);
+      report(
+        "E3: Support (Escoffier) là người duy nhất khớp room -> vẫn được CORE, combatRole không cản",
+        c.core.length === 1 && c.core[0].name === "Escoffier" && c.core[0].role === "CORE",
+        JSON.stringify(c.core)
+      );
+    }
+
+    // E4) Combat Role does not automatically force every character into a
+    //     fixed Coach Role: a Main DPS that does NOT cover any room can
+    //     still land in the generic SUPPORT bucket (not forbidden from it),
+    //     and a Support-tagged character with low power can still land in
+    //     FILLER (not guaranteed SUPPORT just for being tagged "Support").
+    {
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5, combatRole: "Main DPS" }, // covers the room -> CORE
+        { name: "Backup", element: "Anemo", power: 4, combatRole: "Main DPS" }, // doesn't cover -> should still be usable as SUPPORT
+        { name: "Weak", element: "Geo", power: 1, combatRole: "Support" }, // tagged Support but low power -> FILLER, not forced SUPPORT
+      ];
+      const c = computeTeamComposition(NO_FUTURE_ACTS("Pyro characters have an advantage"), roster);
+      report(
+        "E4a: Main DPS không khớp room nào nhưng power cao vẫn có thể là SUPPORT (không bị cấm chỉ vì combatRole)",
+        c.support.some((e) => e.name === "Backup" && e.role === "SUPPORT"),
+        JSON.stringify(c.support)
+      );
+      report(
+        "E4b: Support power thấp vẫn thành FILLER, combatRole 'Support' không ép thành SUPPORT bucket",
+        c.filler.some((e) => e.name === "Weak" && e.role === "FILLER"),
+        JSON.stringify(c.filler)
+      );
+    }
+
+    // E5) compositionCandidateSort's Combat Role tiebreak in the generic
+    //     fill loop: among perfectly tied candidates (same decision/
+    //     opportunityCost/power), Phase 2.6.2 semantics are Main DPS > Sub
+    //     DPS > Flex > Support > Unassigned (the OPPOSITE of the old
+    //     Support-first order) — but this can only decide between candidates
+    //     the rest of the scoring already considers equivalent (TEAM_SIZE=4:
+    //     1 CORE slot + 3 remaining slots from 4 tied candidates, so exactly
+    //     1 of the 4 must be excluded).
+    {
+      const roster = [
+        { name: "Carry", element: "Pyro", power: 5, combatRole: "Main DPS" }, // covers the room -> CORE, 1 slot used
+        { name: "M1", element: "Anemo", power: 3, combatRole: "Main DPS" },
+        { name: "M2", element: "Anemo", power: 3, combatRole: "Main DPS" },
+        { name: "S1", element: "Anemo", power: 3, combatRole: "Support" },
+        { name: "S2", element: "Anemo", power: 3, combatRole: "Support" },
+      ];
+      const c = computeTeamComposition(NO_FUTURE_ACTS("Pyro characters have an advantage"), roster);
+      const fillNames = [...c.support, ...c.filler].map((e) => e.name).sort();
+      report(
+        "E5: với 4 candidate hoà tuyệt đối tranh 3 chỗ trống, Main DPS (M1,M2) được ưu tiên hơn Support — chỉ 1 trong 2 Support lọt vào team",
+        fillNames.length === 3 && fillNames.includes("M1") && fillNames.includes("M2") && (fillNames.includes("S1") || fillNames.includes("S2")),
+        JSON.stringify(fillNames)
+      );
+      report(
+        "E5: Support bị loại là S2 (thua tiebreak tên sau khi đã thua tiebreak combatRole so với M1/M2, còn S1 thắng S2 vì tên A-Z)",
+        !fillNames.includes("S2") && fillNames.includes("S1"),
+        JSON.stringify(fillNames)
+      );
+    }
+
+    // E6) Phase 2.6.2: the SAME combatRole tiebreak now ALSO applies to the
+    //     CORE room-coverage pass (requirement A.4) — two candidates tied on
+    //     decision/opportunityCost/power and both covering the only room
+    //     resolve by Combat Role preference (Main DPS beats Support) BEFORE
+    //     falling back to the name tiebreak. This is the fix for the
+    //     original bug report: a character explicitly marked Main DPS no
+    //     longer loses a tied CORE slot to a same-power Support pick.
+    {
+      const roster = [
+        { name: "Alpha-Support", element: "Pyro", power: 5, combatRole: "Support" },
+        { name: "Zeta-DPS", element: "Pyro", power: 5, combatRole: "Main DPS" },
+      ];
+      const c = computeTeamComposition(NO_FUTURE_ACTS("Pyro characters have an advantage"), roster);
+      report(
+        "E6: 2 candidate hoà tuyệt đối cùng khớp 1 room duy nhất -> CORE là Main DPS (Zeta-DPS) nhờ Combat Role tiebreak, dù thua tên A-Z",
+        c.core.length === 1 && c.core[0].name === "Zeta-DPS",
+        JSON.stringify(c.core)
+      );
+      report(
+        "E6: người còn lại (Support, cũng khớp room, thua tiebreak combatRole ở vòng CORE) rơi xuống SUPPORT qua fill loop bình thường, không bị loại khỏi team",
+        c.support.some((e) => e.name === "Alpha-Support" && e.role === "SUPPORT"),
+        JSON.stringify(c)
+      );
+    }
+
+    // E7) Combat Role tiebreak must NEVER override the SAFE_TO_SPEND-vs-KEEP
+    //     decision, even in CORE. A Main DPS scored KEEP (scarce future Boss
+    //     coverage) does NOT beat a same-power Support scored SAFE_TO_SPEND
+    //     for a tied CORE slot — decision priority outranks Combat Role
+    //     preference (requirement A: Combat Role must not override
+    //     SAFE_TO_SPEND vs KEEP).
+    {
+      const acts = [
+        act("Act 1", "Pyro or Cryo characters have an advantage"),
+        act("Act 3", "Pyro characters have an advantage"), // Act 3 = Boss (BOSS_ACT_NAMES)
+      ];
+      const roster = [
+        // Pyro: also matches the Act 3 Boss room, and is the ONLY roster
+        // member who does -> high opportunity cost -> KEEP.
+        { name: "ScarceMainDPS", element: "Pyro", power: 5, combatRole: "Main DPS" },
+        // Cryo: matches Act 1's room too (line mentions both elements), but
+        // never matches the Act 3 Boss room -> SAFE_TO_SPEND.
+        { name: "PlainSupport", element: "Cryo", power: 5, combatRole: "Support" },
+      ];
+      const scores = computeRosterScores(acts, roster);
+      report(
+        "E7 sanity: ScarceMainDPS scored KEEP, PlainSupport scored SAFE_TO_SPEND (same power, tied for Act 1's single room)",
+        scores.find((s) => s.name === "ScarceMainDPS").decision === "KEEP" &&
+          scores.find((s) => s.name === "PlainSupport").decision === "SAFE_TO_SPEND",
+        JSON.stringify(scores)
+      );
+      const c = computeTeamComposition(acts, roster);
+      report(
+        "E7: Support (SAFE_TO_SPEND) thắng CORE trước Main DPS (KEEP) — decision KEEP/SAFE_TO_SPEND có ưu tiên cao hơn Combat Role tiebreak",
+        c.core.length === 1 && c.core[0].name === "PlainSupport",
+        JSON.stringify(c.core)
+      );
+    }
+
+    // E8) Combat Role tiebreak must NEVER override power, even in CORE. A
+    //     low-power Main DPS does NOT beat a same-decision, higher-power
+    //     Support for a tied CORE slot (requirement A: Combat Role must not
+    //     override power; "Combat Role does not force a Main DPS into CORE
+    //     if another candidate is clearly better by higher-priority
+    //     scoring").
+    {
+      const roster = [
+        { name: "WeakMainDPS", element: "Pyro", power: 2, combatRole: "Main DPS" },
+        { name: "StrongSupport", element: "Pyro", power: 5, combatRole: "Support" },
+      ];
+      const c = computeTeamComposition(NO_FUTURE_ACTS("Pyro characters have an advantage"), roster);
+      report(
+        "E8: Support power cao hơn (StrongSupport) thắng CORE trước Main DPS power thấp hơn (WeakMainDPS) — power có ưu tiên cao hơn Combat Role tiebreak",
+        c.core.length === 1 && c.core[0].name === "StrongSupport",
+        JSON.stringify(c.core)
+      );
+    }
+
+    // =========================================================================
+    // F) Phase 1/2 regression spot-checks specific to this file's fixtures
+    //    (full regression coverage lives in test-character-score.html /
+    //    test-team-composition.html / test-run-state.html / etc., run
+    //    separately — this is just a local sanity check that nothing in
+    //    this roster shape broke KEEP/SAFE_TO_SPEND or CORE/SUPPORT/FILLER
+    //    fundamentals).
+    // =========================================================================
+    {
+      const rosterNoCombatRole = [
+        { name: "Old", element: "Pyro", power: 5 }, // no combatRole field at all, like a pre-2.6.1 member
+      ];
+      const c = computeTeamComposition(NO_FUTURE_ACTS("Pyro characters have an advantage"), rosterNoCombatRole);
+      report(
+        "F: member hoàn toàn không có combatRole (chưa qua migrate) vẫn được CORE bình thường, không bị lỗi/loại trừ",
+        c.core.length === 1 && c.core[0].name === "Old" && c.core[0].role === "CORE",
+        JSON.stringify(c.core)
+      );
+      report("F: combatRole trên output tự chuẩn hoá về Unassigned dù member gốc không có field này", c.core[0].combatRole === COMBAT_ROLE_UNASSIGNED);
+    }
+
+    window.__testsDone = true;
+  </script>
+</body>
+</html>
