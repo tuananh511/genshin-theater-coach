@@ -1020,6 +1020,36 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
   project. Nên coi là "đáng tin nhưng chưa tự tay verify" — nếu user thấy sai lệch so với UI game
   thật, cần sửa 2 hằng số `BOSS_ACT_NAMES` và Vigor mặc định (`= 2`, hardcode trong
   `computeTeamPlan()`) trong `static/app.js`.
+- **Lưu ý snapshot**: bản `PROJECT_MEMORY.md` nhận được ở đầu phiên làm task Phase 2.6.2 chỉ kể
+  đến Task 22 (Phase 2.4) trong "Current Progress", nhưng `static/app.js`/`static/test-*.html`
+  thực tế đã có sẵn code Phase 2.5 (`test-phase-2-5.html`) và Phase 2.6.1 Combat Role
+  (`COMBAT_ROLES`, `normalizeCombatRole`, `test-combat-role.html`) — snapshot narrative bị lệch
+  phía sau code thật, không phải lỗi phát sinh từ task này. Không tự viết lại lịch sử Phase
+  2.5/2.6.1 vào đây (không có đủ ngữ cảnh quyết định gốc của 2 phase đó); chỉ thêm bullet Phase
+  2.6.2 mới bên dưới, đúng phạm vi task được giao.
+
+- [x] **Phase 2.6.2 — Preserve BattleVariant data through the frontend data layer.** Thêm hàm mới
+      `getActVariants(act)` trong `static/app.js` (đặt ngay sau `collectActRooms`, trước
+      `matchesAdvantage`) — flatten `act.battles[].variants[]` thành 1 mảng variant chuẩn hoá,
+      giữ lại: `battleName` + `variantIndex` (định danh, KHÔNG suy ra "Room 1/2"), `advantages`
+      (parse `<br>` giống `collectActRooms`/`collectActAdvantages`, code riêng không dùng chung
+      hàm để không đụng 2 hàm cũ), `target`, `level` (từ `level_raw`), `waves` (nguyên cấu trúc
+      wave/enemy gốc — enemy_name/count/aura/is_bounty_target/use/avoid/note/unknown/icon_url),
+      `stageEffects` (copy từ `battle.stage_effects` của battle cha). KHÔNG sửa
+      `collectActRooms`/`collectActAdvantages`/`computeTeamPlan`/`computeCurrentActRelevance`/
+      `computeFutureBossValue`/CharacterScore/Combat Role/RunState/roster — hàm mới chưa được gọi
+      ở đâu khác trong file, chỉ tồn tại sẵn cho Phase 2.6.3 dùng.
+      **Test**: `static/test-battle-variants.html` mới (29 assertion, quy ước
+      `report()`/`window.__testsDone` giống các file test khác) — flatten đúng thứ tự, định danh
+      (battleName,variantIndex) không đụng độ giữa 2 battle cùng Act, advantage/target/level/
+      aura/bounty/wave giữ nguyên, field thiếu ở nguồn ra `null`/`[]` thay vì bịa hoặc throw, và
+      3 assertion regression xác nhận `collectActRooms`/`collectActAdvantages`/`computeTeamPlan`
+      cho kết quả giống hệt trước khi có hàm mới trên cùng fixture. Đã chạy toàn bộ 12 file
+      `static/test-*.html` (kể cả 4 file không có cờ `__testsDone` — `test-app.html`,
+      `test-coach-recalculation.html`, `test-current-act-vigor.html`, `test-team-plan.html`, quy
+      ước cũ hơn Phase 2.6.1, không phải do task này) qua jsdom headless: toàn bộ pass, 0 fail.
+      `uv run pytest`: 55/55 pass (không file Python nào bị đụng). Chưa làm Phase 2.6.3 (Room/
+      Variant Coach dùng dữ liệu mới) theo đúng yêu cầu.
 
 ## Decisions
 
@@ -1105,3 +1135,23 @@ phong cách macOS. Không phụ thuộc code UID/Abyss/DB/LLM/Enka của repo c�
   "Build" trong README có ý nghĩa thật (trước đó repo không có CI nào, badge Build sẽ luôn out-of-
   date hoặc gắn xanh giả) — đúng convention "zero-cost infra qua GitHub Actions" user hay dùng.
   Job đơn giản: `uv sync` + `uv run pytest`, đúng bộ test offline hiện có, không cần secret/API key.
+- **Phase 2.6.2 — `getActVariants(act)` thay vì sửa `collectActRooms`**: `collectActRooms` đã có
+  chủ đích riêng (rút gọn về `{key, advantages}` cho bài toán Act-level advantage coverage) và
+  đang được `computeTeamPlan`/`getPlannableActs`/CharacterScore dựa vào — sửa nó để "giữ thêm dữ
+  liệu" sẽ đổi shape output mà những nơi gọi nó không cần, rủi ro không cần thiết. Thêm hàm độc
+  lập mới thay vì mở rộng hàm cũ.
+- **Phase 2.6.2 — định danh variant là cặp `(battleName, variantIndex)`, không phải 1 ID đơn**:
+  `variant_index` chỉ unique TRONG PHẠM VI 1 battle — 1 Act có 2 battle path (vd "Normal"/"Elite
+  Assault") đều tự đánh số biến thể từ 1. Không tự bịa 1 chuỗi "Room 1"/"Room 2" hay ghép chuỗi
+  ID composite (vd `"battleName#index"`) vì task yêu cầu rõ "không suy ra Room 1/2" — trả nguyên
+  2 field riêng để nơi gọi tự quyết cách định danh, không áp đặt convention nào chưa được yêu cầu.
+- **Phase 2.6.2 — logic parse `advantage` (`<br>` → mảng) bị lặp lại, không dùng chung code với
+  `collectActRooms`/`collectActAdvantages`**: 3 hàm cùng tách chuỗi giống hệt nhau — cân nhắc
+  trích ra 1 helper dùng chung nhưng quyết định KHÔNG làm vì phải sửa code 2 hàm cũ (dù hành vi
+  không đổi, đây vẫn là thay đổi nằm ngoài phạm vi task "chỉ thêm, không sửa 2 hàm cũ"); trùng lặp
+  ~5 dòng logic đơn giản chấp nhận được để giữ rủi ro = 0 cho 2 hàm đang chạy production.
+- **Phase 2.6.2 — `stageEffects` gắn vào TỪNG variant thay vì để riêng ở cấp Battle**: theo đúng
+  sơ đồ kiến trúc trong yêu cầu task (`Act → variants[] → effects`, không có cấp Battle trung
+  gian) — mỗi variant chuẩn hoá tự mang theo `stageEffects` của battle cha (copy tham chiếu mảng
+  gốc, không clone sâu) để 1 consumer đọc xong 1 variant là đủ thông tin, không cần tự lần ngược
+  lên battle.

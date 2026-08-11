@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2.6.2 — test getActVariants (preserve BattleVariant data)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Phase 2.6.2 — Test getActVariants (fixture cố định, không gọi API thật)</h1>
+  <div id="results"></div>
+
+  <!-- app.js as a classic script exposes getActVariants/collectActRooms/
+       collectActAdvantages/computeTeamPlan etc. at top-level scope. This
+       page has no #btn-refresh, so the DOM auto-wire block at the bottom of
+       app.js (real fetch, real event listeners) stays inert here — same
+       convention as test-combat-role.html/test-team-composition.html. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    // =========================================================================
+    // Fixture: shape matches app/api.py's GET /api/theater JSON exactly
+    // (same field names/nesting as static/test-app.html's fixture, reused
+    // here rather than inventing a new shape) — an Act with TWO battle
+    // paths ("Đối luyện I"/"Đối luyện II") so battle-scoped variant_index
+    // resets are actually exercised, each battle carrying multiple
+    // BattleVariants with different combinations of present/absent optional
+    // fields (target, level_raw, aura, is_bounty_target, stage_effects).
+    // =========================================================================
+    const multiVariantAct = {
+      act_name: "Act mẫu — nhiều biến thể",
+      description: "Act test cho getActVariants",
+      battles: [
+        {
+          battle_name: "Đối luyện I",
+          stage_effects: ["'''Hiệu ứng in đậm''' bình thường"],
+          variants: [
+            {
+              variant_index: 1,
+              target: "Tiêu diệt quái",
+              level_raw: "Lv. 70",
+              advantage: "Hydro<br>Cryo",
+              waves: [
+                [
+                  { enemy_name: "Slime Lôi", count: 3, aura: "Sắc bén", is_bounty_target: false,
+                    use: ["Cryo", "Nham"], avoid: ["Thảo"], note: "", unknown: false },
+                  { enemy_name: "Hilichurl Cung", count: 1, aura: null, is_bounty_target: false,
+                    use: ["Phong"], avoid: [], note: "", unknown: false },
+                ],
+                [
+                  { enemy_name: "Slime Lôi", count: 2, aura: null, is_bounty_target: false,
+                    use: ["Cryo", "Nham"], avoid: ["Thảo"], note: "", unknown: false },
+                ],
+              ],
+            },
+            {
+              // Deliberately sparse: no target/level_raw/advantage, single
+              // unknown enemy, no aura, no bounty — proves optional fields
+              // missing at the source don't crash getActVariants().
+              variant_index: 2,
+              target: null,
+              level_raw: null,
+              advantage: null,
+              waves: [
+                [
+                  { enemy_name: "Quái Lạ ABC", count: -1, aura: null, is_bounty_target: false,
+                    use: [], avoid: [], note: "", unknown: true },
+                ],
+              ],
+            },
+          ],
+        },
+        {
+          battle_name: "Đối luyện II",
+          stage_effects: [],
+          variants: [
+            {
+              // Same variant_index (1) as battle I's first variant, but a
+              // DIFFERENT battle — proves identity must be scoped by
+              // (battleName, variantIndex), not variantIndex alone.
+              variant_index: 1,
+              target: "Bảo vệ mục tiêu",
+              level_raw: "Lv. 90",
+              advantage: "Phong",
+              waves: [
+                [
+                  { enemy_name: "Boss Bounty", count: 1, aura: "Vô úy", is_bounty_target: true,
+                    use: ["Lôi"], avoid: [], note: "Ghi chú test", unknown: false },
+                ],
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const variants = getActVariants(multiVariantAct);
+
+    // =========================================================================
+    // 1) Count + flattening: 3 variants total across 2 battles, in
+    //    battle-then-variant source order.
+    // =========================================================================
+    report("Tổng số variant sau khi flatten = 3", variants.length === 3,
+      `got ${variants.length}`);
+
+    // =========================================================================
+    // 2) Variant identity preserved: (battleName, variantIndex) pair, and
+    //    the battle-II variant_index=1 does NOT collide with battle-I's.
+    // =========================================================================
+    report("Variant[0].battleName đúng 'Đối luyện I'", variants[0].battleName === "Đối luyện I");
+    report("Variant[0].variantIndex đúng 1", variants[0].variantIndex === 1);
+    report("Variant[2].battleName đúng 'Đối luyện II' (khác Variant[0])", variants[2].battleName === "Đối luyện II");
+    report("Variant[2].variantIndex đúng 1 (trùng số nhưng khác battle -> vẫn phân biệt được nhờ battleName)",
+      variants[2].variantIndex === 1 && variants[2].battleName !== variants[0].battleName);
+
+    // =========================================================================
+    // 3) Advantages preserved and parsed the same way collectActRooms()
+    //    already does (split on <br>, trimmed, no empties) — multi-line
+    //    advantage on Variant[0] must become 2 separate strings.
+    // =========================================================================
+    report("Variant[0].advantages = ['Hydro','Cryo'] (tách đúng theo <br>)",
+      JSON.stringify(variants[0].advantages) === JSON.stringify(["Hydro", "Cryo"]),
+      JSON.stringify(variants[0].advantages));
+    report("Variant[1].advantages = [] khi advantage null (không crash)",
+      Array.isArray(variants[1].advantages) && variants[1].advantages.length === 0);
+
+    // =========================================================================
+    // 4) Enemy/wave data preserved: full enemy objects + wave grouping kept
+    //    intact (not flattened away), including count/aura/bounty flag.
+    // =========================================================================
+    report("Variant[0].waves có đúng 2 wave", variants[0].waves.length === 2,
+      `got ${variants[0].waves.length}`);
+    report("Variant[0].waves[0] có đúng 2 enemy", variants[0].waves[0].length === 2);
+    report("Variant[0].waves[0][0].enemy_name = 'Slime Lôi'", variants[0].waves[0][0].enemy_name === "Slime Lôi");
+    report("Variant[0].waves[0][0].count = 3", variants[0].waves[0][0].count === 3);
+    report("Variant[0].waves[0][0].aura = 'Sắc bén'", variants[0].waves[0][0].aura === "Sắc bén");
+    report("Variant[1].waves[0][0].count = -1 giữ nguyên (không đổi thành 0 hay bỏ)",
+      variants[1].waves[0][0].count === -1);
+    report("Variant[1].waves[0][0].unknown = true giữ nguyên", variants[1].waves[0][0].unknown === true);
+    report("Variant[1].waves[0][0].aura = null giữ nguyên (không bịa aura)", variants[1].waves[0][0].aura === null);
+
+    // =========================================================================
+    // 5) Target / bounty target preserved.
+    // =========================================================================
+    report("Variant[0].target = 'Tiêu diệt quái'", variants[0].target === "Tiêu diệt quái");
+    report("Variant[1].target = null khi nguồn không có (không bịa giá trị)", variants[1].target === null);
+    const battleIIVariant = variants[2];
+    report("BattleII variant: enemy Boss Bounty có is_bounty_target = true",
+      battleIIVariant.waves[0][0].is_bounty_target === true &&
+      battleIIVariant.waves[0][0].enemy_name === "Boss Bounty");
+
+    // =========================================================================
+    // 6) Level preserved (sourced from level_raw, exposed as `level`).
+    // =========================================================================
+    report("Variant[0].level = 'Lv. 70' (từ level_raw)", variants[0].level === "Lv. 70");
+    report("Variant[1].level = null khi nguồn không có", variants[1].level === null);
+
+    // =========================================================================
+    // 7) Stage effects preserved (battle-level, carried onto each of that
+    //    battle's variants — see architecture note in getActVariants doc).
+    // =========================================================================
+    report("Variant[0].stageEffects giữ nguyên markup gốc (chưa localize/convert HTML ở tầng data)",
+      variants[0].stageEffects.length === 1 && variants[0].stageEffects[0].includes("Hiệu ứng in đậm"));
+    report("Variant[2].stageEffects = [] khi battle không có stage_effects", variants[2].stageEffects.length === 0);
+
+    // =========================================================================
+    // 8) Missing optional fields across the board must not throw — build an
+    //    Act with every optional field absent and confirm getActVariants
+    //    still returns a well-shaped array instead of crashing.
+    // =========================================================================
+    {
+      const bareAct = {
+        act_name: "Act trống",
+        battles: [
+          { battle_name: null, stage_effects: [], variants: [
+            { variant_index: 1, target: null, level_raw: null, advantage: null, waves: [] },
+          ] },
+        ],
+      };
+      let threw = false;
+      let bareVariants = [];
+      try {
+        bareVariants = getActVariants(bareAct);
+      } catch (e) {
+        threw = true;
+      }
+      report("Act với toàn bộ optional field = null/[] không làm getActVariants throw", !threw);
+      report("Kết quả vẫn có 1 variant, các field optional = null/[] thay vì bịa dữ liệu",
+        !threw && bareVariants.length === 1 &&
+        bareVariants[0].battleName === null &&
+        bareVariants[0].target === null &&
+        bareVariants[0].level === null &&
+        JSON.stringify(bareVariants[0].advantages) === "[]" &&
+        JSON.stringify(bareVariants[0].waves) === "[]" &&
+        JSON.stringify(bareVariants[0].stageEffects) === "[]"
+      );
+    }
+    report("Act với battles hoàn toàn rỗng ([]) -> [] thay vì throw",
+      JSON.stringify(getActVariants({ act_name: "Rỗng", battles: [] })) === "[]");
+    report("Act thiếu hẳn field battles -> [] thay vì throw",
+      JSON.stringify(getActVariants({ act_name: "Không có battles" })) === "[]");
+
+    // =========================================================================
+    // 9) Regression: existing Act-level helpers (collectActRooms /
+    //    collectActAdvantages) must produce EXACTLY the same result on this
+    //    same fixture as before this change — getActVariants is additive,
+    //    it must not alter their behavior.
+    // =========================================================================
+    {
+      const rooms = collectActRooms(multiVariantAct);
+      // Hand-computed from the fixture: battle I var1 -> "Hydro | Cryo",
+      // battle I var2 -> no advantage (skipped), battle II var1 -> "Phong".
+      report("collectActRooms() không đổi hành vi: đúng 2 room ('Hydro | Cryo' và 'Phong')",
+        rooms.length === 2 &&
+        rooms[0].key === "Hydro | Cryo" &&
+        JSON.stringify(rooms[0].advantages) === JSON.stringify(["Hydro", "Cryo"]) &&
+        rooms[1].key === "Phong" &&
+        JSON.stringify(rooms[1].advantages) === JSON.stringify(["Phong"]),
+        JSON.stringify(rooms)
+      );
+
+      const advantages = collectActAdvantages(multiVariantAct);
+      report("collectActAdvantages() không đổi hành vi: đúng ['Hydro','Cryo','Phong']",
+        JSON.stringify(advantages) === JSON.stringify(["Hydro", "Cryo", "Phong"]),
+        JSON.stringify(advantages)
+      );
+    }
+
+    // =========================================================================
+    // 10) Regression: computeTeamPlan (Act-level scoring that reads
+    //     collectActRooms/collectActAdvantages under the hood) still
+    //     produces the same shape/result on this fixture — proves the new
+    //     function wasn't wired into scoring and didn't change it.
+    // =========================================================================
+    {
+      const roster = [
+        { name: "HydroUnit", element: "Hydro", reserve: false, starting: false },
+        { name: "PhongUnit", element: "Phong", reserve: false, starting: false },
+      ];
+      const plan = computeTeamPlan([multiVariantAct], roster);
+      report("computeTeamPlan vẫn chạy được bình thường trên Act có nhiều biến thể/nhiều battle, không throw",
+        Array.isArray(plan.acts) && plan.acts.length === 1,
+        JSON.stringify(plan).slice(0, 200)
+      );
+    }
+
+    window.__testsDone = true;
+  </script>
+</body>
+</html>

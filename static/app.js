@@ -471,6 +471,67 @@ function collectActRooms(act) {
   return rooms;
 }
 
+/**
+ * Phase 2.6.2: normalized BattleVariant data for a single Act, flattened
+ * across all of that Act's battles — preserves the useful fields the API
+ * already returns (see BattleVariant/EnemyEntry in app/theater_collector.py
+ * and _serialize_variant/_serialize_battle in app/api.py for the exact
+ * boundary shape this reads) instead of collapsing them the way
+ * collectActRooms() does.
+ *
+ * Why this exists alongside collectActRooms(): collectActRooms() is correct
+ * and untouched for its own job (Act-level advantage-coverage scoring in
+ * computeTeamPlan / CharacterScore) — it intentionally throws away
+ * everything except deduplicated advantage text. This function keeps the
+ * full variant record (identity, enemies/waves, target, level, stage
+ * effects) so a future per-Variant Coach (Phase 2.6.3) can consume it
+ * without re-parsing the raw /api/theater JSON itself. It does not call,
+ * modify, or share state with collectActRooms()/collectActAdvantages(), and
+ * nothing else in this file calls getActVariants() yet — Act-level scoring
+ * (computeTeamPlan, computeCurrentActRelevance, computeFutureBossValue,
+ * CharacterScore) is entirely unaffected by this function's existence.
+ *
+ * Identity note: a variant's `variant_index` is only unique WITHIN its
+ * battle — an Act with two battle paths (e.g. "Normal"/"Elite Assault")
+ * each restart their own variant_index from 1. Each entry below carries
+ * both `battleName` and `variantIndex` together so a consumer has a stable,
+ * non-colliding way to reference one variant across the whole Act, without
+ * this app inventing a "Room 1"/"Room 2" label that isn't in the source
+ * data — variant_index is NOT assumed to mean Room 1/2 (see Tasks.md).
+ *
+ * `advantages` is parsed the same way collectActRooms()/collectActAdvantages()
+ * already do (split raw `advantage` on `<br>`, trim, drop empties) — logic is
+ * duplicated rather than shared so this function can be added without
+ * touching either existing helper's code path or risking their behavior.
+ *
+ * Fields NOT included because the API doesn't provide them at this layer:
+ * no enemy element/weakness inference, no derived Room label — see the
+ * module comment above and Tasks.md for why.
+ */
+function getActVariants(act) {
+  const out = [];
+  for (const battle of act.battles || []) {
+    for (const variant of battle.variants || []) {
+      const advantages = variant.advantage
+        ? String(variant.advantage)
+            .split(/<br\s*\/?>/i)
+            .map((line) => line.trim())
+            .filter(Boolean)
+        : [];
+      out.push({
+        battleName: battle.battle_name ?? null,
+        variantIndex: variant.variant_index ?? null,
+        advantages,
+        target: variant.target ?? null,
+        level: variant.level_raw ?? null,
+        waves: variant.waves || [],
+        stageEffects: battle.stage_effects || [],
+      });
+    }
+  }
+  return out;
+}
+
 /** True if a roster member's element is mentioned in at least one of the
  * act's advantage lines (advantage text keeps element/reaction names in
  * Latin script even after Vietnamese localization — see vi_localize.py). */
