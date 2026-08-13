@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2.6.4 — test Run Coach dashboard (variant recommendation UI, swap, Complete Act)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Phase 2.6.4 — Test Run Coach dashboard (fixture cố định, không gọi API thật)</h1>
+  <div id="results"></div>
+
+  <!-- Minimal DOM refreshRosterUi() needs (roster-list/team-plan are
+       required for it not to early-return; run-coach-dashboard is what
+       we're actually testing here — coach-recommendation/run-state-panel
+       are intentionally omitted, same "optional element" convention every
+       other renderX() in app.js already follows). -->
+  <ul id="roster-list"></ul>
+  <div id="team-plan"></div>
+  <section id="run-coach-dashboard"></section>
+
+  <!-- app.js as a classic script exposes buildRunCoachModel/completeAct/
+       swapTeamMember/etc. at top-level scope, same convention as every
+       other static/test-*.html page. No #btn-refresh here, so the DOM
+       auto-wire fetch block at the bottom of app.js stays inert. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    let passCount = 0, failCount = 0;
+    function report(label, pass, detail) {
+      pass ? passCount++ : failCount++;
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    // =========================================================================
+    // Fixture helpers — same shapes/conventions as test-variant-coach.html.
+    // =========================================================================
+
+    function variant({ variantIndex = 1, advantage = null, target = null, level_raw = null, enemies = null, waves = null }) {
+      return {
+        variant_index: variantIndex,
+        target,
+        level_raw,
+        advantage,
+        waves: waves !== null ? waves : enemies !== null ? [enemies] : [],
+      };
+    }
+
+    function actWith(actName, battles) {
+      return {
+        act_name: actName,
+        battles: battles.map((b) => ({
+          battle_name: b.name,
+          stage_effects: b.stageEffects || [],
+          variants: b.variants,
+        })),
+      };
+    }
+
+    function simpleAct(actName, variants, battleName = "B0") {
+      return actWith(actName, [{ name: battleName, variants }]);
+    }
+
+    function member(name, element, { power = 3, combatRole = "Unassigned" } = {}) {
+      return { name, element, power, combatRole, reserve: false, starting: false };
+    }
+
+    function makeRunState(currentAct, vigorMap, availableCharacters, runCompleted) {
+      return {
+        version: RUN_STATE_VERSION,
+        currentAct,
+        characterVigor: { ...vigorMap },
+        availableCharacters: availableCharacters || Object.keys(vigorMap),
+        // Deliberately explicit `false` default (not omitted) — this
+        // fixture represents a POST-2.6.4-Fix RunState. Tests for the
+        // pre-fix/migration case build the raw object by hand instead (see
+        // the "RunState migration" block below), so that omission is
+        // exercised deliberately, not accidentally inherited from here.
+        runCompleted: runCompleted === true,
+      };
+    }
+
+    /** A pre-Phase-2.6.4-Fix RunState, as it would exist on disk before this
+     * fix shipped: valid, but with NO `runCompleted` key at all. */
+    function makeLegacyRunState(currentAct, vigorMap, availableCharacters) {
+      return {
+        version: RUN_STATE_VERSION,
+        currentAct,
+        characterVigor: { ...vigorMap },
+        availableCharacters: availableCharacters || Object.keys(vigorMap),
+      };
+    }
+
+    /** Reset the module-level Run Coach UI state between test blocks — each
+     * block should start from "no manual override yet", same as a brand new
+     * page load, regardless of what a previous block left behind. */
+    function resetUiState() {
+      runCoachUiState = { actIndex: null, selectedVariantKey: null, teamOverride: null, completing: false };
+    }
+
+    // Shared base fixture: Act 1 has two symmetric variants (Pyro vs Cryo,
+    // one roster member matches each), Act 2 is a lone Anemo variant.
+    // Neither Act is a Boss Act (BOSS_ACT_NAMES only has "Act 3/6/8/10"), so
+    // every roster member is SAFE_TO_SPEND and the two Act 1 variants are
+    // otherwise perfectly symmetric — isolates the tests below to the one
+    // signal each is about, same fixture-design precedent as
+    // test-variant-coach.html's own scenario 5.
+    function baseActs() {
+      return [
+        simpleAct("Act 1", [
+          variant({ variantIndex: 1, advantage: "Pyro" }),
+          variant({ variantIndex: 2, advantage: "Cryo" }),
+        ]),
+        simpleAct("Act 2", [variant({ variantIndex: 1, advantage: "Anemo" })]),
+      ];
+    }
+    function baseRoster() {
+      return [
+        member("Ember", "Pyro"),
+        member("Frost", "Cryo"),
+        member("Gale", "Anemo"),
+        member("Filler1", null),
+        // Two extra members beyond TEAM_SIZE (4) so a pending team never
+        // exhausts the whole roster — otherwise there'd be nobody left in
+        // the eligible swap-in pool to test swapping against.
+        member("Filler2", null),
+        member("Filler3", null),
+      ];
+    }
+    function baseVigor() {
+      return { Ember: 2, Frost: 2, Gale: 2, Filler1: 2, Filler2: 2, Filler3: 2 };
+    }
+
+    // =========================================================================
+    // 1) Run State displays the current Act.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, baseRoster(), acts);
+      const container = document.createElement("div");
+      renderRunCoachDashboard(container, model, {});
+      const title = container.querySelector(".run-coach__act-title");
+      const progress = container.querySelector(".run-coach__progress");
+      report("1) Dashboard header shows the current Act's name", !!title && title.textContent.includes("Act 1"));
+      report(
+        "1b) Dashboard header shows Act progress (Act X/N)",
+        !!progress && progress.textContent === `Act 1/${model.plannableActs.length}`
+      );
+    }
+
+    // =========================================================================
+    // 2) Coach recommendation is rendered from computeVariantCoach().
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const engineResult = computeVariantCoach(rs, roster, acts);
+      const model = buildRunCoachModel(rs, roster, acts);
+      report(
+        "2) buildRunCoachModel's variantCoach is exactly computeVariantCoach()'s own result (no re-derivation)",
+        JSON.stringify(model.variantCoach) === JSON.stringify(engineResult)
+      );
+      const container = document.createElement("div");
+      renderRunCoachDashboard(container, model, {});
+      const reasonEl = container.querySelector(".run-coach__coach-section .variant-card__reason");
+      report(
+        "2b) Rendered reason text is the engine's own reason string, not invented UI text",
+        !!reasonEl && reasonEl.textContent === engineResult.recommendedVariant.reason
+      );
+    }
+
+    // =========================================================================
+    // 3) Recommended variant is visually distinguishable.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      const container = document.createElement("div");
+      renderRunCoachDashboard(container, model, {});
+      const recCard = container.querySelector(".run-coach__coach-section .variant-card");
+      report("3) Recommended variant card carries the --recommended class", !!recCard && recCard.classList.contains("variant-card--recommended"));
+      report(
+        "3b) It also renders a visible COACH RECOMMENDATION tag",
+        !!container.querySelector(".variant-card__tag--recommended")
+      );
+      // Alternatives (Section 4) must NOT carry --recommended.
+      const altCards = container.querySelectorAll(".run-coach__alternatives-section .variant-card");
+      report(
+        "3c) Alternative cards are NOT marked --recommended (only the Coach's own pick is)",
+        altCards.length > 0 && Array.from(altCards).every((c) => !c.classList.contains("variant-card--recommended"))
+      );
+    }
+
+    // =========================================================================
+    // 4) Alternative variants are selectable.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      const container = document.createElement("div");
+      let selectedKey = null;
+      renderRunCoachDashboard(container, model, { onSelectVariant: (key) => (selectedKey = key) });
+      const altBtn = container.querySelector(".run-coach__alternatives-section .variant-card__select-btn");
+      report("4) An alternative variant's select button exists and is enabled", !!altBtn && !altBtn.disabled);
+      altBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+      report(
+        "4b) Clicking it invokes onSelectVariant with a (battleName, variantIndex) identity",
+        selectedKey !== null && typeof selectedKey.battleName === "string" && Number.isInteger(selectedKey.variantIndex)
+      );
+      report("4c) The user is not locked into the Coach recommendation — a non-recommended candidate was selectable", selectedKey.variantIndex === 2);
+    }
+
+    // =========================================================================
+    // 5) Selecting another variant updates the pending team.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const before = buildRunCoachModel(rs, roster, acts);
+      const altCandidate = before.variantCoach.candidates.find((c) => c.variantIndex !== before.variantCoach.recommendedVariant.variantIndex);
+      runCoachUiState = {
+        ...runCoachUiState,
+        selectedVariantKey: { battleName: altCandidate.battleName, variantIndex: altCandidate.variantIndex },
+      };
+      const after = buildRunCoachModel(rs, roster, acts);
+      report(
+        "5) Selecting the alternative variant changes selectedCandidate to it",
+        after.selectedCandidate.variantIndex === altCandidate.variantIndex
+      );
+      report(
+        "5b) ...and the pending team changes accordingly (Cryo variant needs Frost, not Ember)",
+        JSON.stringify(after.pendingTeamNames) !== JSON.stringify(before.pendingTeamNames) && after.pendingTeamNames.includes("Frost")
+      );
+    }
+
+    // =========================================================================
+    // 6) Swap interaction can replace an eligible character.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      const teamBefore = model.pendingTeamNames.slice();
+      const oldName = teamBefore[0];
+      const eligible = model.pendingTeamEntries[0].eligiblePool;
+      report("6-setup) at least one eligible swap-in candidate exists for the fixture", eligible.length > 0);
+      const newName = eligible[0].name;
+      const swapped = swapTeamMember(teamBefore, oldName, newName);
+      report(
+        "6) swapTeamMember replaces the old occupant with the new one, same slot position",
+        swapped.length === teamBefore.length && swapped[0] === newName && !swapped.includes(oldName)
+      );
+    }
+
+    // =========================================================================
+    // 7) Characters with Vigor <= 0 cannot be selected (swap-in pool).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, { Ember: 2, Frost: 0, Gale: 2, Filler1: 2, Filler2: 2, Filler3: 2 }); // Frost exhausted
+      const model = buildRunCoachModel(rs, roster, acts);
+      const pool = model.pendingTeamEntries.length > 0 ? model.pendingTeamEntries[0].eligiblePool : [];
+      report("7) Exhausted character (Vigor=0) never appears in the eligible swap-in pool", !pool.some((p) => p.name === "Frost"));
+      // Direct unit check on the helper too, independent of which variant happened to be recommended.
+      const directPool = buildEligibleSwapPool(roster, buildVigorByName(rs, roster), null, []);
+      report("7b) buildEligibleSwapPool itself excludes the exhausted character", !directPool.some((m) => m.name === "Frost"));
+    }
+
+    // =========================================================================
+    // 8) Swapping does not consume Vigor.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const vigorBefore = JSON.stringify(rs.characterVigor);
+      const model = buildRunCoachModel(rs, roster, acts);
+      const eligible = model.pendingTeamEntries[0].eligiblePool;
+      const swapped = swapTeamMember(model.pendingTeamNames, model.pendingTeamNames[0], eligible[0].name);
+      runCoachUiState = { ...runCoachUiState, teamOverride: swapped };
+      buildRunCoachModel(rs, roster, acts); // simulate the re-render a swap triggers
+      report("8) rs.characterVigor is byte-for-byte unchanged after a swap", JSON.stringify(rs.characterVigor) === vigorBefore);
+    }
+
+    // =========================================================================
+    // 9) Selecting a variant does not consume Vigor.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const vigorBefore = JSON.stringify(rs.characterVigor);
+      const model = buildRunCoachModel(rs, roster, acts);
+      const alt = model.variantCoach.candidates.find((c) => c.variantIndex !== model.variantCoach.recommendedVariant.variantIndex);
+      runCoachUiState = { ...runCoachUiState, selectedVariantKey: { battleName: alt.battleName, variantIndex: alt.variantIndex } };
+      buildRunCoachModel(rs, roster, acts);
+      report("9) rs.characterVigor is unchanged after selecting a different variant", JSON.stringify(rs.characterVigor) === vigorBefore);
+    }
+
+    // =========================================================================
+    // 10) Viewing the Coach recommendation does not consume Vigor.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const vigorBefore = JSON.stringify(rs.characterVigor);
+      for (let i = 0; i < 5; i++) {
+        const model = buildRunCoachModel(rs, roster, acts);
+        renderRunCoachDashboard(document.createElement("div"), model, {});
+      }
+      report("10) Building/rendering the model repeatedly never touches rs.characterVigor", JSON.stringify(rs.characterVigor) === vigorBefore);
+    }
+
+    // =========================================================================
+    // 11) Complete Act consumes Vigor exactly once (per fielded character).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      const result = completeAct(rs, model.pendingTeamNames, model.currentActIndex, model.plannableActs.length);
+      report("11) completeAct reports success for a valid team", result.success === true);
+      let allExactlyMinusOne = true;
+      for (const name of model.pendingTeamNames) {
+        if (result.runState.characterVigor[name] !== rs.characterVigor[name] - 1) allExactlyMinusOne = false;
+      }
+      report("11b) Every fielded character's Vigor drops by exactly 1", allExactlyMinusOne);
+      report("11c) completeAct is pure — the original rs object is untouched", rs.characterVigor.Ember === 2);
+    }
+
+    // =========================================================================
+    // 12) Complete Act uses the FINAL user-selected team, not the original
+    //     recommendation.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      const originalTeam = model.pendingTeamNames.slice();
+      const swappedInName = model.pendingTeamEntries[0].eligiblePool[0].name;
+      const swappedOutName = originalTeam[0];
+      const overriddenTeam = swapTeamMember(originalTeam, swappedOutName, swappedInName);
+      const result = completeAct(rs, overriddenTeam, model.currentActIndex, model.plannableActs.length);
+      report(
+        "12) Vigor is spent on the swapped-IN character (final team), not the original recommendation",
+        result.runState.characterVigor[swappedInName] === rs.characterVigor[swappedInName] - 1
+      );
+      report(
+        "12b) The swapped-OUT character's Vigor is untouched (they're no longer on the final team)",
+        result.runState.characterVigor[swappedOutName] === rs.characterVigor[swappedOutName]
+      );
+    }
+
+    // =========================================================================
+    // 13) User override survives normal UI rerenders.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model1 = buildRunCoachModel(rs, roster, acts);
+      const alt = model1.variantCoach.candidates.find((c) => c.variantIndex !== model1.variantCoach.recommendedVariant.variantIndex);
+      runCoachUiState = { ...runCoachUiState, selectedVariantKey: { battleName: alt.battleName, variantIndex: alt.variantIndex } };
+      // Simulate several unrelated re-renders on the SAME RunState/Act (e.g.
+      // a roster edit elsewhere on the page triggering refreshRosterUi()).
+      let model2;
+      for (let i = 0; i < 3; i++) model2 = buildRunCoachModel(rs, roster, acts);
+      report(
+        "13) A manual variant override survives repeated same-Act rerenders",
+        model2.isVariantOverridden === true && model2.selectedCandidate.variantIndex === alt.variantIndex
+      );
+    }
+
+    // =========================================================================
+    // 14) Canceling a swap restores the previous pending team.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      const originalPending = model.pendingTeamNames.slice();
+      // "Cancel" = the user opened the swap UI but never confirmed a new
+      // value — i.e. onSwap is simply never called, so runCoachUiState.
+      // teamOverride is never set. A subsequent render must show the exact
+      // same pending team as before.
+      const afterCancel = buildRunCoachModel(rs, roster, acts);
+      report(
+        "14) Not confirming a swap leaves the pending team exactly as it was",
+        JSON.stringify(afterCancel.pendingTeamNames) === JSON.stringify(originalPending)
+      );
+    }
+
+    // =========================================================================
+    // 15) Invalid final teams cannot be completed.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const emptyResult = completeAct(rs, [], 0, acts.length);
+      report("15) An empty team cannot be completed", emptyResult.success === false && emptyResult.runState === rs);
+
+      const vigorByName = buildVigorByName(rs, roster);
+      const v1 = validateFinalTeam([], roster, vigorByName, null);
+      report("15b) validateFinalTeam rejects an empty team", v1.valid === false);
+      const v2 = validateFinalTeam(["NotOnRoster"], roster, vigorByName, null);
+      report(
+        "15c) validateFinalTeam rejects a name not on the roster, and reports it as invalid",
+        v2.valid === false && v2.invalid.includes("NotOnRoster")
+      );
+      const exhaustedVigor = { ...vigorByName, Ember: 0 };
+      const v3 = validateFinalTeam(["Ember"], roster, exhaustedVigor, null);
+      report("15d) validateFinalTeam rejects an exhausted (Vigor<=0) character", v3.valid === false && v3.invalid.includes("Ember"));
+      const exhaustedComplete = completeAct(rs, ["Ember"], 0, acts.length);
+      // completeAct itself doesn't re-run validateFinalTeam (the caller/UI
+      // is expected to have already gated the button on it) — but the model
+      // + validation the button's disabled state is driven from must have
+      // already said invalid here, which the check above (15d) confirms.
+      report(
+        "15e) (defense in depth) the UI's own validation would have blocked this — verified via validateFinalTeam, not completeAct's own internal state",
+        v3.valid === false
+      );
+    }
+
+    // =========================================================================
+    // 16) Completing an Act advances the RunState correctly using the
+    //     existing architecture (setCurrentAct, unchanged).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      const result = completeAct(rs, model.pendingTeamNames, model.currentActIndex, model.plannableActs.length);
+      report("16) currentAct advances by exactly 1 after Complete Act", result.runState.currentAct === rs.currentAct + 1);
+
+      // Clamped case: already on the LAST plannable Act -> stays put (Section
+      // 8: nothing else in this app defines what happens "after" the last
+      // Act, so this does not invent that behavior).
+      const rsLast = makeRunState(1, baseVigor()); // Act 2 = last plannable Act in this fixture
+      const modelLast = buildRunCoachModel(rsLast, roster, acts);
+      const resultLast = completeAct(rsLast, modelLast.pendingTeamNames, modelLast.currentActIndex, modelLast.plannableActs.length);
+      report(
+        "16b) Completing the LAST plannable Act does not advance past it (clamped)",
+        resultLast.runState.currentAct === rsLast.currentAct
+      );
+    }
+
+    // =========================================================================
+    // 17) The next Act gets a fresh Coach recommendation.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      const alt = model.variantCoach.candidates.find((c) => c.variantIndex !== model.variantCoach.recommendedVariant.variantIndex);
+      runCoachUiState = { ...runCoachUiState, selectedVariantKey: { battleName: alt.battleName, variantIndex: alt.variantIndex } };
+      const result = completeAct(rs, model.pendingTeamNames, model.currentActIndex, model.plannableActs.length);
+      const modelNextAct = buildRunCoachModel(result.runState, roster, acts);
+      report("17) The next Act's model has no variant override left over from the previous Act", modelNextAct.isVariantOverridden === false);
+      report("17b) ...and no team override left over either", modelNextAct.isTeamOverridden === false);
+      report("17c) currentActName moved on to Act 2", modelNextAct.currentActName === "Act 2");
+    }
+
+    // =========================================================================
+    // 18) Double-clicking / repeated completion cannot consume Vigor twice.
+    //     Full DOM integration test — exercises the actual onCompleteAct
+    //     closure wired in refreshRosterUi(), not just completeAct() in
+    //     isolation, since the double-submit guard itself lives there.
+    // =========================================================================
+    {
+      resetUiState();
+      // 18a — normal (non-last-Act) case: currentAct DOES advance on
+      // success, so the guard must rely on the runState.currentAct check
+      // (see the onCompleteAct comment in app.js).
+      roster = baseRoster();
+      lastActs = baseActs();
+      runState = makeRunState(0, baseVigor());
+      refreshRosterUi();
+      let dashboard = document.getElementById("run-coach-dashboard");
+      let completeBtn = dashboard.querySelector(".run-coach__complete-btn");
+      report("18a-setup) Complete Act button exists and is enabled initially", !!completeBtn && !completeBtn.disabled);
+      const vigorAtStart = JSON.stringify(runState.characterVigor);
+      completeBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+      const vigorAfterFirst = JSON.stringify(runState.characterVigor);
+      report("18a) First click actually spends Vigor", vigorAfterFirst !== vigorAtStart);
+      // Second click on the SAME (now stale/detached) button node —
+      // simulates a fast double-click whose second event was already
+      // targeting the pre-refresh button.
+      completeBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+      const vigorAfterSecond = JSON.stringify(runState.characterVigor);
+      report("18b) A stale second click after Act advanced does NOT spend Vigor again", vigorAfterSecond === vigorAfterFirst);
+
+      // 18c — clamped (already-last-Act) case: currentAct does NOT change
+      // on success, so the guard must rely on the `completing` flag instead
+      // (see the onCompleteAct comment in app.js for why both checks exist).
+      resetUiState();
+      roster = baseRoster();
+      lastActs = [baseActs()[1]]; // single plannable Act -> already "last"
+      runState = makeRunState(0, { Ember: 2, Frost: 2, Gale: 2, Filler1: 2, Filler2: 2, Filler3: 2 });
+      refreshRosterUi();
+      dashboard = document.getElementById("run-coach-dashboard");
+      completeBtn = dashboard.querySelector(".run-coach__complete-btn");
+      const vigorAtStart2 = JSON.stringify(runState.characterVigor);
+      completeBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+      const vigorAfterFirst2 = JSON.stringify(runState.characterVigor);
+      report("18c) First click on the (already-last-Act) fixture spends Vigor", vigorAfterFirst2 !== vigorAtStart2);
+      completeBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+      const vigorAfterSecond2 = JSON.stringify(runState.characterVigor);
+      report(
+        "18d) A stale second click when currentAct is clamped (unchanged) is still blocked (via the `completing` flag)",
+        vigorAfterSecond2 === vigorAfterFirst2
+      );
+    }
+
+    // =========================================================================
+    // 19) Combat Role remains visible; Coach Role is NEVER invented from
+    //     slot position (Phase 2.6.4 Fix, Issue 1).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = [
+        member("Ember", "Pyro", { combatRole: "Main DPS" }),
+        member("Frost", "Cryo", { combatRole: "Support" }),
+        member("Gale", "Anemo"),
+        member("Filler1", null),
+      ];
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      report(
+        "19-model) pendingTeamEntries carry no coachRole/role field at all — nothing to derive it from slot position",
+        model.pendingTeamEntries.every((e) => !("coachRole" in e) && !("role" in e))
+      );
+      report(
+        "19-fn) deriveDisplayCoachRole no longer exists as a function in this file",
+        typeof deriveDisplayCoachRole === "undefined"
+      );
+      const container = document.createElement("div");
+      renderRunCoachDashboard(container, model, {});
+      const row = container.querySelector(".pending-team__row");
+      report("19) A pending-team row renders no .role-badge (no invented CORE/SUPPORT/FILLER label)", !row.querySelector(".role-badge"));
+      const combatRoleBadge = row.querySelector(".combat-role-badge");
+      report(
+        "19b) Combat Role IS still shown, and shown correctly — Ember (anchor for the Pyro variant) is Main DPS",
+        !!combatRoleBadge && combatRoleBadge.textContent === "Main DPS"
+      );
+      // A member with no Combat Role set (COMBAT_ROLE_UNASSIGNED) renders no
+      // combat-role-badge at all (existing convention, unchanged) — not a
+      // fabricated one either.
+      const rosterNoRole = [member("Ember", "Pyro"), member("Frost", "Cryo"), member("Gale", "Anemo"), member("Filler1", null)];
+      const modelNoRole = buildRunCoachModel(makeRunState(0, baseVigor()), rosterNoRole, acts);
+      const containerNoRole = document.createElement("div");
+      renderRunCoachDashboard(containerNoRole, modelNoRole, {});
+      const rowNoRole = containerNoRole.querySelector(".pending-team__row");
+      report(
+        "19c) A member with Combat Role = Unassigned renders no combat-role-badge (and still no role-badge)",
+        !rowNoRole.querySelector(".combat-role-badge") && !rowNoRole.querySelector(".role-badge")
+      );
+    }
+
+    // =========================================================================
+    // 20) Existing Phase 1, Phase 2, Phase 2.5, 2.6.1, 2.6.2, and 2.6.3
+    //     behavior still passes — full external suite (13 files) was run via
+    //     jsdom (see final report); this in-page check additionally confirms
+    //     the Act-level Coach + the 2.6.3 engine are byte-for-byte
+    //     unaffected by anything this file (2.6.4) adds, same precedent as
+    //     test-variant-coach.html's own before/after check.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const beforeCoach = JSON.stringify(computeCoachAnalysis(rs, roster, acts));
+      const beforeVariant = JSON.stringify(computeVariantCoach(rs, roster, acts));
+      const model = buildRunCoachModel(rs, roster, acts);
+      renderRunCoachDashboard(document.createElement("div"), model, {});
+      completeAct(rs, model.pendingTeamNames, model.currentActIndex, model.plannableActs.length); // pure, doesn't touch rs
+      const afterCoach = JSON.stringify(computeCoachAnalysis(rs, roster, acts));
+      const afterVariant = JSON.stringify(computeVariantCoach(rs, roster, acts));
+      report("20) computeCoachAnalysis (Act-level Coach, Phase 1-2.5) unaffected by Phase 2.6.4 code", beforeCoach === afterCoach);
+      report("20b) computeVariantCoach (Phase 2.6.3 engine) unaffected/unchanged by Phase 2.6.4 code", beforeVariant === afterVariant);
+    }
+
+    // =========================================================================
+    // Phase 2.6.4 Fix, Issue 2 — RunState terminal state (`runCompleted`):
+    // migration, persistence across reload, and completeAct()'s own
+    // defense-in-depth guards.
+    // =========================================================================
+
+    // F1) Existing RunState without runCompleted migrates safely.
+    {
+      const legacy = makeLegacyRunState(0, baseVigor());
+      report("F1-setup) the legacy fixture really has no runCompleted key", !("runCompleted" in legacy));
+      const migrated = deserializeRunState(JSON.stringify(legacy));
+      report("F1) A legacy RunState (no runCompleted key) still deserializes successfully", migrated !== null);
+      report("F1b) ...and is migrated to runCompleted === false", !!migrated && migrated.runCompleted === false);
+      report(
+        "F1c) ...without disturbing its other fields",
+        !!migrated && migrated.currentAct === 0 && JSON.stringify(migrated.characterVigor) === JSON.stringify(legacy.characterVigor)
+      );
+      // isValidRunState itself must not reject the legacy shape either.
+      report("F1d) isValidRunState accepts the legacy shape directly (field is optional there too)", isValidRunState(legacy) === true);
+    }
+
+    // F2) New run starts with runCompleted === false.
+    {
+      const roster = baseRoster();
+      const rsInit = createInitialRunState(roster);
+      report("F2) createInitialRunState() starts with runCompleted === false", rsInit.runCompleted === false);
+      const rsNew = startNewRun(roster);
+      report("F2b) startNewRun() (the existing 'Bắt đầu Run mới' mechanism) also starts with runCompleted === false", rsNew.runCompleted === false);
+    }
+
+    // F3) Completing a normal (non-final) Act consumes Vigor once, advances,
+    // and leaves runCompleted false.
+    {
+      resetUiState();
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      const result = completeAct(rs, model.pendingTeamNames, model.currentActIndex, model.plannableActs.length);
+      report("F3) Completing a non-final Act succeeds", result.success === true);
+      report("F3b) currentAct advances by 1", result.runState.currentAct === rs.currentAct + 1);
+      report("F3c) runCompleted stays false — the run isn't over yet", result.runState.runCompleted === false);
+    }
+
+    // F4) Completing the final plannable Act consumes Vigor once and sets
+    // runCompleted === true.
+    {
+      resetUiState();
+      const acts = baseActs(); // Act 1, Act 2 — Act 2 (index 1) is the final plannable Act.
+      const roster = baseRoster();
+      const rs = makeRunState(1, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      report("F4-setup) fixture is really on the last plannable Act", model.currentActIndex === model.plannableActs.length - 1);
+      const result = completeAct(rs, model.pendingTeamNames, model.currentActIndex, model.plannableActs.length);
+      report("F4) Completing the final Act succeeds", result.success === true);
+      report("F4b) runCompleted becomes true", result.runState.runCompleted === true);
+      report("F4c) currentAct stays clamped at the final index (no 'Act N+1' invented)", result.runState.currentAct === rs.currentAct);
+      const spentOnce = model.pendingTeamNames.every((name) => result.runState.characterVigor[name] === rs.characterVigor[name] - 1);
+      report("F4d) Vigor is still spent exactly once per fielded character", spentOnce);
+    }
+
+    // F5) completeAct() rejects an already-completed RunState outright,
+    // without touching Vigor — holds even when called directly, bypassing
+    // any UI validation.
+    {
+      const acts = baseActs();
+      const roster = baseRoster();
+      const rsCompleted = makeRunState(1, baseVigor(), undefined, true);
+      const vigorBefore = JSON.stringify(rsCompleted.characterVigor);
+      const result = completeAct(rsCompleted, ["Ember", "Frost"], 1, acts.length);
+      report("F5) completeAct rejects a RunState that's already completed", result.success === false);
+      report("F5b) ...returns the exact same RunState reference (no new object, nothing changed)", result.runState === rsCompleted);
+      report("F5c) ...Vigor is untouched", JSON.stringify(rsCompleted.characterVigor) === vigorBefore);
+    }
+
+    // F6) Reloading a completed RunState keeps it completed (round-trips
+    // through the same serialize/deserialize path a real reload uses).
+    {
+      const rsCompleted = makeRunState(1, baseVigor(), undefined, true);
+      const reloaded = deserializeRunState(JSON.stringify(rsCompleted));
+      report("F6) A completed RunState survives a full serialize/deserialize round-trip", reloaded !== null && reloaded.runCompleted === true);
+    }
+
+    // F7) Complete Act is unavailable immediately after "reloading" an
+    // already-completed run — full DOM integration via refreshRosterUi(),
+    // not just the pure model.
+    {
+      resetUiState();
+      roster = baseRoster();
+      lastActs = baseActs();
+      // Simulate a page reload: the only thing carried over is what
+      // survives serialize -> deserialize, exactly like loadOrInitRunState
+      // would produce from localStorage.
+      runState = deserializeRunState(JSON.stringify(makeRunState(1, baseVigor(), undefined, true)));
+      refreshRosterUi();
+      const dashboard = document.getElementById("run-coach-dashboard");
+      const completeBtn = dashboard.querySelector(".run-coach__complete-btn");
+      report("F7) Complete Act button exists but is disabled right after loading an already-completed run", !!completeBtn && completeBtn.disabled === true);
+      report("F7b) A visible 'run completed' banner is shown", !!dashboard.querySelector(".run-coach__completed-banner"));
+      report("F7c) buildRunCoachModel itself reports runCompleted === true for this RunState", buildRunCoachModel(runState, roster, lastActs).runCompleted === true);
+    }
+
+    // F8) A completed final Act cannot consume Vigor again — even a forced
+    // click on the (disabled) Complete Act button must not spend Vigor,
+    // thanks to completeAct()'s own internal guard (F5) plus the UI-level
+    // guards in onCompleteAct.
+    {
+      // Continues from the F7 fixture (same runState/roster/lastActs, dashboard
+      // still rendered with a disabled Complete Act button).
+      const dashboard = document.getElementById("run-coach-dashboard");
+      const completeBtn = dashboard.querySelector(".run-coach__complete-btn");
+      const vigorBefore = JSON.stringify(runState.characterVigor);
+      completeBtn.dispatchEvent(new window.Event("click", { bubbles: true }));
+      report("F8) Forcing a click on a completed run's (disabled) Complete Act button never spends Vigor", JSON.stringify(runState.characterVigor) === vigorBefore);
+      report("F8b) ...and the RunState is still marked completed afterwards", runState.runCompleted === true);
+    }
+
+    // F9) An invalid/expired final team cannot mutate Vigor merely because
+    // the caller forgot to (re)validate it — completeAct()'s own guard,
+    // independent of validateFinalTeam.
+    {
+      const acts = baseActs();
+      const rs = makeRunState(0, { Ember: 0, Frost: 2, Gale: 2, Filler1: 2, Filler2: 2, Filler3: 2 }); // Ember already exhausted
+      const vigorBefore = JSON.stringify(rs.characterVigor);
+      const result = completeAct(rs, ["Ember", "Frost"], 0, acts.length);
+      report("F9) completeAct rejects a team containing an already Vigor-exhausted character", result.success === false);
+      report("F9b) ...Vigor is untouched for BOTH the exhausted and the not-yet-spent member", JSON.stringify(rs.characterVigor) === vigorBefore);
+      // Empty team, defense-in-depth (already covered in test 15, repeated
+      // here for locality with the other completeAct() guards).
+      const emptyResult = completeAct(rs, [], 0, acts.length);
+      report("F9c) completeAct still rejects an empty team", emptyResult.success === false && emptyResult.runState === rs);
+    }
+
+
+    window.__testsDone = true;
+  </script>
+</body>
+</html>

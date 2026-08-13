@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2.6.3 — test computeVariantCoach (BattleVariant Coach engine)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Phase 2.6.3 — Test computeVariantCoach (fixture cố định, không gọi API/localStorage thật)</h1>
+  <div id="results"></div>
+
+  <!-- app.js as a classic script exposes computeVariantCoach/getActVariants/
+       RUN_STATE_VERSION etc. at top-level scope. This page has no
+       #btn-refresh, so the DOM auto-wire block at the bottom of app.js
+       stays inert here — same convention as test-battle-variants.html. -->
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    let passCount = 0, failCount = 0;
+    function report(label, pass, detail) {
+      pass ? passCount++ : failCount++;
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    // =========================================================================
+    // Fixture helpers
+    // =========================================================================
+
+    /** One BattleVariant, shape matching app/api.py's GET /api/theater JSON
+     * (same as test-battle-variants.html's fixture). `enemies` is a flat
+     * list -> wrapped as a single wave, unless `waves` is passed directly. */
+    function variant({ variantIndex = 1, advantage = null, target = null, level_raw = null, enemies = null, waves = null }) {
+      return {
+        variant_index: variantIndex,
+        target,
+        level_raw,
+        advantage,
+        waves: waves !== null ? waves : enemies !== null ? [enemies] : [],
+      };
+    }
+
+    /** One Act: `battles` is [{ name, stageEffects, variants }]. */
+    function actWith(actName, battles) {
+      return {
+        act_name: actName,
+        battles: battles.map((b) => ({
+          battle_name: b.name,
+          stage_effects: b.stageEffects || [],
+          variants: b.variants,
+        })),
+      };
+    }
+
+    /** Simple single-battle Act with N variants — the common case. */
+    function simpleAct(actName, variants, battleName = "B0") {
+      return actWith(actName, [{ name: battleName, variants }]);
+    }
+
+    function enemy(name, { unknown = false, count = 1, aura = null, is_bounty_target = false } = {}) {
+      return { enemy_name: name, count, aura, is_bounty_target, use: [], avoid: [], note: "", unknown };
+    }
+
+    /** RunState fixture — same shape as createInitialRunState()'s output. */
+    function makeRunState(currentAct, vigorMap, availableCharacters) {
+      return {
+        version: RUN_STATE_VERSION,
+        currentAct,
+        characterVigor: { ...vigorMap },
+        availableCharacters: availableCharacters || Object.keys(vigorMap),
+      };
+    }
+
+    function member(name, element, { power = 3, combatRole = "Unassigned" } = {}) {
+      return { name, element, power, combatRole, reserve: false, starting: false };
+    }
+
+    // =========================================================================
+    // 1) One Act with two variants -> both evaluated.
+    // =========================================================================
+    {
+      const acts = [simpleAct("Act 1", [
+        variant({ variantIndex: 1, advantage: "Pyro" }),
+        variant({ variantIndex: 2, advantage: "Cryo" }),
+      ])];
+      const roster = [member("Ember", "Pyro")];
+      const rs = makeRunState(0, { Ember: 2 });
+      const result = computeVariantCoach(rs, roster, acts);
+      report("1) candidates.length === 2 khi Act có 2 variant", result.candidates.length === 2,
+        `got ${result.candidates.length}`);
+    }
+
+    // =========================================================================
+    // 2) Variant identity unique across battles sharing the same variantIndex.
+    // =========================================================================
+    {
+      const acts = [actWith("Act 1", [
+        { name: "Battle A", variants: [variant({ variantIndex: 1, advantage: "Pyro" })] },
+        { name: "Battle B", variants: [variant({ variantIndex: 1, advantage: "Cryo" })] },
+      ])];
+      const roster = [member("Ember", "Pyro"), member("Frost", "Cryo")];
+      const rs = makeRunState(0, { Ember: 2, Frost: 2 });
+      const result = computeVariantCoach(rs, roster, acts);
+      const a = result.candidates.find((c) => c.battleName === "Battle A");
+      const b = result.candidates.find((c) => c.battleName === "Battle B");
+      report("2) Cả 2 candidate cùng variantIndex=1 nhưng khác battleName, không bị gộp/nhầm",
+        result.candidates.length === 2 && a.variantIndex === 1 && b.variantIndex === 1 && a.battleName !== b.battleName);
+      report("2b) recommendedVariant xác định bằng (battleName, variantIndex), không phải variantIndex đơn lẻ",
+        result.recommendedVariant !== null &&
+        typeof result.recommendedVariant.battleName === "string" &&
+        Number.isInteger(result.recommendedVariant.variantIndex));
+    }
+
+    // =========================================================================
+    // 3) A variant with a known favorable advantage for the available roster
+    //    scores better when other factors are comparable (no roster match
+    //    for the other variant, everything else equal — single-member roster
+    //    so team composition doesn't otherwise differ).
+    // =========================================================================
+    {
+      const acts = [simpleAct("Act 1", [
+        variant({ variantIndex: 1, advantage: "Pyro" }), // Ember matches
+        variant({ variantIndex: 2, advantage: "Anemo" }), // nobody in roster matches
+      ])];
+      const roster = [member("Ember", "Pyro", { power: 3 })];
+      const rs = makeRunState(0, { Ember: 2 });
+      const result = computeVariantCoach(rs, roster, acts);
+      const matched = result.candidates.find((c) => c.variantIndex === 1);
+      const unmatched = result.candidates.find((c) => c.variantIndex === 2);
+      report("3) Variant có advantage khớp roster có coverage.matched=1/1", matched.coverage.matched === 1 && matched.coverage.total === 1);
+      report("3b) Variant không khớp có coverage.matched=0/1", unmatched.coverage.matched === 0 && unmatched.coverage.total === 1);
+      report("3c) Variant khớp advantage điểm cao hơn variant không khớp (mọi yếu tố khác như nhau)",
+        matched.score > unmatched.score, `matched=${matched.score} unmatched=${unmatched.score}`);
+      report("3d) recommendedVariant là variant khớp advantage", result.recommendedVariant.variantIndex === 1);
+    }
+
+    // =========================================================================
+    // 4) A variant requiring exhausted characters is penalized / can never
+    //    produce an invalid team containing a Vigor<=0 character.
+    // =========================================================================
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro"), member("Filler", null, { power: 2 })];
+      const rs = makeRunState(0, { Ember: 0, Filler: 2 }); // Ember exhausted
+      const result = computeVariantCoach(rs, roster, acts);
+      const c = result.candidates[0];
+      report("4) Nhân vật hết Vigor (Ember) không bao giờ xuất hiện trong team đề xuất",
+        !c.team.some((t) => t.name === "Ember"), JSON.stringify(c.team.map((t) => t.name)));
+      report("4b) Coverage vẫn phản ánh đúng: không ai available khớp Pyro -> matched=0",
+        c.coverage.matched === 0 && c.coverage.total === 1);
+    }
+
+    // =========================================================================
+    // 5) A variant that can be handled by SAFE_TO_SPEND characters is
+    //    preferred over an otherwise comparable variant that would need to
+    //    spend a KEEP character — everything else (coverage, team size,
+    //    combat role, power) held equal via the fixture below.
+    // =========================================================================
+    {
+      // Act 2 is a Boss Act that only Cryo covers -> Frost (Cryo) becomes
+      // KEEP (opportunityCost > 0). Ember (Pyro) and the 3 fillers (no
+      // element) have no future Boss relying on them -> SAFE_TO_SPEND,
+      // opportunityCost 0. All 5 roster members share power=3 and
+      // combatRole "Unassigned" so those score terms stay equal between
+      // the two candidate variants below — only resourceCost differs.
+      const act1 = simpleAct("Act 1", [
+        variant({ variantIndex: 1, advantage: "Pyro" }), // only Ember matches -> anchor excludes Frost
+        variant({ variantIndex: 2, advantage: "Cryo" }), // only Frost matches -> anchor forces Frost into the team
+      ]);
+      const act3Boss = simpleAct("Act 3", [variant({ variantIndex: 1, advantage: "Cryo" })]); // BOSS_ACT_NAMES has "Act 3"
+      const acts = [act1, act3Boss];
+      const roster = [
+        member("Ember", "Pyro", { power: 3 }),
+        member("Frost", "Cryo", { power: 3 }),
+        member("Fill1", null, { power: 3 }),
+        member("Fill2", null, { power: 3 }),
+        member("Fill3", null, { power: 3 }),
+      ];
+      const rs = makeRunState(0, { Ember: 2, Frost: 2, Fill1: 2, Fill2: 2, Fill3: 2 });
+      const result = computeVariantCoach(rs, roster, acts);
+      const pyroCandidate = result.candidates.find((c) => c.variantIndex === 1);
+      const cryoCandidate = result.candidates.find((c) => c.variantIndex === 2);
+      report("5) Variant Pyro (dùng toàn SAFE_TO_SPEND) không cần Frost (KEEP) trong team",
+        !pyroCandidate.team.some((t) => t.name === "Frost"), JSON.stringify(pyroCandidate.team.map((t) => t.name)));
+      report("5b) Variant Cryo buộc phải dùng Frost (KEEP) làm anchor",
+        cryoCandidate.team.some((t) => t.name === "Frost" && t.decision === "KEEP"));
+      report("5c) resourceCost của variant Pyro thấp hơn variant Cryo", pyroCandidate.resourceCost < cryoCandidate.resourceCost,
+        `pyro=${pyroCandidate.resourceCost} cryo=${cryoCandidate.resourceCost}`);
+      report("5d) Coverage bằng nhau (1/1 cả hai) -> chênh lệch điểm số đến từ resourceCost, không phải coverage",
+        pyroCandidate.coverage.matched === 1 && cryoCandidate.coverage.matched === 1);
+      report("5e) Variant Pyro (SAFE_TO_SPEND) được ưu tiên hơn (điểm cao hơn) so với variant Cryo (cần KEEP)",
+        pyroCandidate.score > cryoCandidate.score, `pyro=${pyroCandidate.score} cryo=${cryoCandidate.score}`);
+      report("5f) recommendedVariant là variant Pyro", result.recommendedVariant.variantIndex === 1);
+    }
+
+    // =========================================================================
+    // 6) Combat Role influences candidate selection but does not hard-lock:
+    //    a KEEP character with Combat Role "Main DPS" still loses a team
+    //    slot to SAFE_TO_SPEND "Unassigned" fillers (decision outranks
+    //    Combat Role, same priority order as compositionCandidateSort).
+    // =========================================================================
+    {
+      const act1 = simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })]);
+      const act3Boss = simpleAct("Act 3", [variant({ variantIndex: 1, advantage: "Cryo" })]);
+      const acts = [act1, act3Boss];
+      const roster = [
+        member("Ember", "Pyro", { power: 3, combatRole: "Unassigned" }),
+        member("Frost", "Cryo", { power: 3, combatRole: "Main DPS" }), // KEEP, but high Combat Role tiebreak
+        member("Fill1", null, { power: 3, combatRole: "Unassigned" }),
+        member("Fill2", null, { power: 3, combatRole: "Unassigned" }),
+        member("Fill3", null, { power: 3, combatRole: "Unassigned" }),
+      ];
+      const rs = makeRunState(0, { Ember: 2, Frost: 2, Fill1: 2, Fill2: 2, Fill3: 2 });
+      const result = computeVariantCoach(rs, roster, acts);
+      const pyroCandidate = result.candidates.find((c) => c.variantIndex === 1);
+      report("6) Frost (KEEP, Main DPS) vẫn bị loại khỏi team dù Combat Role 'mạnh' hơn — quyết định SAFE/KEEP ưu tiên hơn Combat Role",
+        !pyroCandidate.team.some((t) => t.name === "Frost"), JSON.stringify(pyroCandidate.team.map((t) => t.name)));
+    }
+
+    // =========================================================================
+    // 7) Power can influence the result where appropriate.
+    // =========================================================================
+    {
+      const actLowPower = simpleAct("Act A", [variant({ variantIndex: 1, advantage: null })]);
+      const roster = [member("Weak", null, { power: 1 }), member("Strong", null, { power: 5 })];
+      const rsLow = makeRunState(0, { Weak: 2, Strong: 0 }); // only Weak available
+      const rsHigh = makeRunState(0, { Weak: 0, Strong: 2 }); // only Strong available
+      const resultLow = computeVariantCoach(rsLow, roster, [actLowPower]);
+      const resultHigh = computeVariantCoach(rsHigh, roster, [actLowPower]);
+      report("7) Team toàn power cao có điểm >= team toàn power thấp (mọi yếu tố khác như nhau)",
+        resultHigh.candidates[0].score >= resultLow.candidates[0].score,
+        `high=${resultHigh.candidates[0].score} low=${resultLow.candidates[0].score}`);
+    }
+
+    // =========================================================================
+    // 8) Missing enemy metadata does not crash or invent counter claims.
+    // =========================================================================
+    {
+      const acts = [simpleAct("Act 1", [
+        variant({ variantIndex: 1, advantage: "Pyro", enemies: [enemy("Quái Lạ", { unknown: true }), enemy("Slime", { unknown: false })] }),
+      ])];
+      const roster = [member("Ember", "Pyro")];
+      const rs = makeRunState(0, { Ember: 2 });
+      let threw = false;
+      let result = null;
+      try {
+        result = computeVariantCoach(rs, roster, acts);
+      } catch (e) {
+        threw = true;
+      }
+      report("8) Enemy có unknown=true không làm computeVariantCoach throw", !threw);
+      report("8b) unknownEnemyCount đếm đúng (1/2), totalEnemyCount=2",
+        !threw && result.candidates[0].unknownEnemyCount === 1 && result.candidates[0].totalEnemyCount === 2);
+      report("8c) reason không bịa ra tên/điểm yếu của quái (không chứa 'Quái Lạ' hay 'Slime')",
+        !threw && !result.candidates[0].reason.includes("Quái Lạ") && !result.candidates[0].reason.includes("Slime"));
+    }
+
+    // =========================================================================
+    // 9) Missing optional target/aura/effect data does not crash.
+    // =========================================================================
+    {
+      const acts = [simpleAct("Act 1", [
+        variant({ variantIndex: 1, advantage: null, target: null, level_raw: null, enemies: [enemy("X", { aura: null })] }),
+      ])];
+      const roster = [member("Ember", "Pyro")];
+      const rs = makeRunState(0, { Ember: 2 });
+      let threw = false;
+      try {
+        computeVariantCoach(rs, roster, acts);
+      } catch (e) {
+        threw = true;
+      }
+      report("9) Variant thiếu target/level/advantage/aura không làm computeVariantCoach throw", !threw);
+    }
+
+    // =========================================================================
+    // 10) Reasons correspond to the actual scoring decision.
+    // =========================================================================
+    {
+      // No-team case: nobody available at all.
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro")];
+      const rsExhausted = makeRunState(0, { Ember: 0 });
+      const resultExhausted = computeVariantCoach(rsExhausted, roster, acts);
+      report("10a) reason bắt đầu bằng 'No viable team' khi team rỗng",
+        resultExhausted.candidates[0].reason.startsWith("No viable team"), resultExhausted.candidates[0].reason);
+
+      const rsOk = makeRunState(0, { Ember: 2 });
+      const resultOk = computeVariantCoach(rsOk, roster, acts);
+      report("10b) reason nhắc SAFE_TO_SPEND khi resourceCost = 0", resultOk.candidates[0].resourceCost === 0 &&
+        resultOk.candidates[0].reason.includes("SAFE_TO_SPEND"), resultOk.candidates[0].reason);
+    }
+
+    // =========================================================================
+    // 11) Confidence reflects available/unknown data, not arbitrary values.
+    // =========================================================================
+    {
+      const roster = [member("Ember", "Pyro")];
+      const rs = makeRunState(0, { Ember: 2 });
+
+      const actNoEnemyData = simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })]);
+      const r1 = computeVariantCoach(rs, roster, [actNoEnemyData]);
+      report("11a) Không có enemy data nào -> confidence LOW", r1.candidates[0].confidence === "LOW");
+
+      const actAllUnknown = simpleAct("Act 1", [
+        variant({ variantIndex: 1, advantage: "Pyro", enemies: [enemy("A", { unknown: true }), enemy("B", { unknown: true })] }),
+      ]);
+      const r2 = computeVariantCoach(rs, roster, [actAllUnknown]);
+      report("11b) Toàn bộ enemy unknown -> confidence LOW", r2.candidates[0].confidence === "LOW");
+
+      const actSomeUnknown = simpleAct("Act 1", [
+        variant({ variantIndex: 1, advantage: "Pyro", enemies: [enemy("A", { unknown: true }), enemy("B", { unknown: false })] }),
+      ]);
+      const r3 = computeVariantCoach(rs, roster, [actSomeUnknown]);
+      report("11c) Một phần enemy unknown -> confidence MEDIUM", r3.candidates[0].confidence === "MEDIUM");
+
+      const actFullyKnown = simpleAct("Act 1", [
+        variant({ variantIndex: 1, advantage: "Pyro", enemies: [enemy("A", { unknown: false }), enemy("B", { unknown: false })] }),
+      ]);
+      const r4 = computeVariantCoach(rs, roster, [actFullyKnown]);
+      report("11d) Enemy data đầy đủ + advantage có + có Vigor tracking -> confidence HIGH", r4.candidates[0].confidence === "HIGH");
+
+      const r5 = computeVariantCoach(null, roster, [actFullyKnown]); // no RunState -> no real Vigor tracking
+      report("11e) Không có RunState (không track Vigor thật) -> confidence hạ xuống MEDIUM dù enemy data đầy đủ",
+        r5.candidates[0].confidence === "MEDIUM");
+    }
+
+    // =========================================================================
+    // 12) Tie-breaking is deterministic.
+    // =========================================================================
+    {
+      // Two battles with IDENTICAL variant data (same advantage/enemies) so
+      // every score component ties exactly -> tie-break must fall back to
+      // (battleName, variantIndex), and repeated calls must agree.
+      const acts = [actWith("Act 1", [
+        { name: "Zeta Battle", variants: [variant({ variantIndex: 1, advantage: "Pyro" })] },
+        { name: "Alpha Battle", variants: [variant({ variantIndex: 1, advantage: "Pyro" })] },
+      ])];
+      const roster = [member("Ember", "Pyro")];
+      const rs = makeRunState(0, { Ember: 2 });
+      const runA = computeVariantCoach(rs, roster, acts);
+      const runB = computeVariantCoach(rs, roster, acts);
+      report("12a) Cùng input, gọi lại nhiều lần -> recommendedVariant giống hệt nhau (battleName+variantIndex)",
+        runA.recommendedVariant.battleName === runB.recommendedVariant.battleName &&
+        runA.recommendedVariant.variantIndex === runB.recommendedVariant.variantIndex);
+      report("12b) Điểm bằng nhau tuyệt đối -> chọn theo battleName trước (alphabet: 'Alpha Battle' < 'Zeta Battle')",
+        runA.candidates[0].score === runA.candidates[1].score &&
+        runA.recommendedVariant.battleName === "Alpha Battle");
+    }
+
+    // =========================================================================
+    // 13) No RunState mutation occurs during analysis (purity).
+    // =========================================================================
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro")];
+      const rs = makeRunState(0, { Ember: 2 });
+      const rsBefore = JSON.stringify(rs);
+      const rosterBefore = JSON.stringify(roster);
+      const actsBefore = JSON.stringify(acts);
+      computeVariantCoach(rs, roster, acts);
+      report("13a) RunState không bị mutate", JSON.stringify(rs) === rsBefore);
+      report("13b) roster không bị mutate", JSON.stringify(roster) === rosterBefore);
+      report("13c) acts không bị mutate", JSON.stringify(acts) === actsBefore);
+    }
+
+    // =========================================================================
+    // Section 10 requirement: no variants available -> safe empty result,
+    // no crash, no change to existing Act-level Coach behavior.
+    // =========================================================================
+    {
+      const acts = [simpleAct("Act 1", [])]; // battle with zero variants
+      const roster = [member("Ember", "Pyro")];
+      const rs = makeRunState(0, { Ember: 2 });
+      let threw = false;
+      let result = null;
+      try {
+        result = computeVariantCoach(rs, roster, acts);
+      } catch (e) {
+        threw = true;
+      }
+      report("Act không có BattleVariant nào -> không throw, recommendedVariant=null, candidates=[]",
+        !threw && result.recommendedVariant === null && result.candidates.length === 0);
+
+      // Also confirm computeCoachAnalysis (existing Act-level Coach) is
+      // completely unaffected by computeVariantCoach's existence/being called.
+      const before = JSON.stringify(computeCoachAnalysis(rs, roster, acts));
+      computeVariantCoach(rs, roster, acts);
+      const after = JSON.stringify(computeCoachAnalysis(rs, roster, acts));
+      report("Gọi computeVariantCoach không ảnh hưởng kết quả computeCoachAnalysis (Act-level Coach) sau đó",
+        before === after);
+    }
+
+    document.title += ` — ${passCount} pass, ${failCount} fail`;
+    window.__testsDone = true;
+  </script>
+</body>
+</html>

@@ -1042,6 +1042,291 @@ button {
 }
 
 /* ----------------------------------------------------------------------------
+ * Phase 2.6.4: Run Coach dashboard — the active-run main screen. Same card
+ * language as .run-state-panel/.coach-panel (frosted white, rounded,
+ * subtle shadow), but visually heavier (bigger radius/shadow, gradient
+ * accent border) so it reads as the focal point of the page, per Section
+ * 11's requested hierarchy.
+ * -------------------------------------------------------------------------- */
+.run-coach-dashboard {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 18px;
+  box-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.05),
+    0 12px 28px rgba(80, 60, 160, 0.08);
+  padding: 18px 20px 20px;
+  margin-bottom: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.run-coach-dashboard:empty {
+  display: none;
+}
+
+.run-coach__empty,
+.run-coach__no-recommendation,
+.run-coach__no-team {
+  font-size: 13px;
+  color: #6e6e73;
+  margin: 0;
+}
+
+.run-coach__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.run-coach__act-title {
+  font-size: 19px;
+  font-weight: 750;
+  color: #1d1d1f;
+}
+
+.run-coach__progress {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #6b52c9;
+  background: #f1edfb;
+  border: 1px solid #dcd0f5;
+  border-radius: 980px;
+  padding: 2px 10px;
+}
+
+/* Phase 2.6.4 Fix, Section 2: persistent terminal-state banner — shown
+ * whenever model.runCompleted is true, including right after a reload. */
+.run-coach__completed-banner {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: #1a7f37;
+  background: #e8f9ee;
+  border: 1px solid #b8e6c5;
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.run-coach__section-title {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #3a3a3c;
+}
+
+.run-coach__coach-section {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f8f6ff 0%, #fff9f0 100%);
+  border: 1px solid #ece4fb;
+}
+
+.run-coach__alternatives-section,
+.run-coach__team-section,
+.run-coach__complete-section {
+  padding-top: 10px;
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.variant-card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.variant-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.variant-card--recommended {
+  border-color: #dcd0f5;
+  background: #fbfaff;
+}
+
+.variant-card--selected {
+  border-color: #6b52c9;
+  box-shadow: 0 0 0 2px rgba(107, 82, 201, 0.15);
+}
+
+.variant-card__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.variant-card__title {
+  font-weight: 700;
+  font-size: 13.5px;
+  color: #1d1d1f;
+}
+
+.variant-card__tag--recommended {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #6b52c9;
+  background: #f1edfb;
+  border: 1px solid #dcd0f5;
+  border-radius: 980px;
+  padding: 2px 8px;
+}
+
+.variant-card__confidence {
+  font-size: 10.5px;
+  font-weight: 650;
+  border-radius: 980px;
+  padding: 2px 8px;
+  margin-left: auto;
+}
+
+.variant-card__confidence--high {
+  background: #e8f9ee;
+  color: #1a7f37;
+}
+
+.variant-card__confidence--medium {
+  background: #fff7e6;
+  color: #8a5a00;
+}
+
+.variant-card__confidence--low {
+  background: #fff0f0;
+  color: #b3401f;
+}
+
+.variant-card__score {
+  font-size: 11.5px;
+  color: #6e6e73;
+}
+
+.variant-card__reason,
+.variant-card__team {
+  font-size: 12px;
+  color: #3a3a3c;
+  margin: 0;
+}
+
+.variant-card__select-btn {
+  align-self: flex-start;
+  font-size: 12px;
+  padding: 5px 12px;
+  margin-top: 2px;
+}
+
+.run-coach__override-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: #8a5a00;
+  background: #fff9f0;
+  border: 1px solid #ffe2a8;
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.run-coach__reset-btn {
+  font-size: 11.5px;
+  padding: 4px 10px;
+}
+
+.pending-team {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pending-team__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fafafb;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  font-size: 12.5px;
+}
+
+.pending-team__name {
+  font-weight: 650;
+  color: #1d1d1f;
+}
+
+.pending-team__warning {
+  font-size: 11px;
+  color: #b3401f;
+}
+
+.pending-team__swap-select {
+  margin-left: auto;
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  background: #fff;
+}
+
+.run-coach__vigor-cost {
+  font-size: 12.5px;
+  color: #3a3a3c;
+  margin: 0 0 8px;
+}
+
+.run-coach__invalid-note {
+  font-size: 12px;
+  color: #b3401f;
+  background: #fff0f0;
+  border: 1px solid #f3c9bb;
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin: 0 0 8px;
+}
+
+.run-coach__complete-btn {
+  background: #6b52c9;
+  color: #fff;
+  border: 1px solid #5a43b0;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 8px 18px;
+}
+
+.run-coach__complete-btn:hover:not(:disabled) {
+  background: #5a43b0;
+}
+
+.run-coach__complete-btn:disabled {
+  background: #e5e5ea;
+  color: #a1a1a6;
+  border-color: #e5e5ea;
+  cursor: not-allowed;
+}
+
+/* ----------------------------------------------------------------------------
  * Responsive
  * -------------------------------------------------------------------------- */
 @media (max-width: 640px) {
@@ -1073,6 +1358,22 @@ button {
 
   .app-title {
     font-size: 20px;
+  }
+
+  /* Phase 2.6.4: keep the dashboard usable at narrow widths — badges/
+   * selects wrap instead of overflowing, and the swap <select> stops
+   * being pinned to the row's right edge (which crowds a wrapped row). */
+  .run-coach-dashboard {
+    padding: 14px 14px 16px;
+  }
+
+  .pending-team__swap-select {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .variant-card__confidence {
+    margin-left: 0;
   }
 }
 
