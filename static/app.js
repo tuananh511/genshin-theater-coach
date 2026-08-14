@@ -2750,6 +2750,19 @@ function saveRosterToStorage() {
 // computeCharacterScore/computeTeamComposition (those still use their own
 // CURRENT_ACT_INDEX=0 proxy, untouched), no event/boon history, no
 // Encounter model. This is storage + shape only.
+//
+// Phase A (Act-centric migration plan, see PROJECT_MEMORY.md Phase 2.6.5
+// audit): adds `availabilityByAct: { [actIndex]: string[] }` alongside the
+// legacy `availableCharacters` (kept unchanged, still Act-0-only in
+// meaning) as a NEW persistent field on RunState — schema + migration ONLY.
+// `availableCharacters` is NOT removed and NOT read differently by anything
+// this phase; every existing consumer (computeTeamComposition's
+// `availableNames` param, computeCoachAnalysis, computeVariantCoach's
+// adapter, renderRunStatePanel, etc.) is untouched. Nothing in this phase
+// infers availability for any Act beyond what a legacy RunState already had
+// for Act 0. Wiring `availabilityByAct` into any compute/adapter/UI code,
+// and treating "no entry for this Act" as "whole roster available", is
+// explicitly deferred to a later phase (Phase B+).
 // ---------------------------------------------------------------------------
 
 const RUN_STATE_STORAGE_KEY = "gtc_run_state_v1";
@@ -2786,6 +2799,29 @@ function isValidRunState(raw) {
   // reason to reject the whole object. When present, it must be a real
   // boolean (a stray string/number is still corrupt).
   if (raw.runCompleted !== undefined && typeof raw.runCompleted !== "boolean") return false;
+  // Phase A (Act-centric migration, see PROJECT_MEMORY.md): `availabilityByAct`
+  // is OPTIONAL here for the exact same reason `runCompleted` is above — a
+  // RunState saved before this field existed must still validate (migrated
+  // by deserializeRunState below from the legacy `availableCharacters`),
+  // so its mere absence is never a reason to reject the whole object. When
+  // present, it must be a plain object keyed by non-negative-integer Act
+  // indices (JSON object keys are always strings, e.g. "0", "1") whose
+  // values are arrays of character-name strings — same string-array shape
+  // `availableCharacters` already required above, just one level deeper.
+  if (raw.availabilityByAct !== undefined) {
+    if (
+      typeof raw.availabilityByAct !== "object" ||
+      raw.availabilityByAct === null ||
+      Array.isArray(raw.availabilityByAct)
+    ) {
+      return false;
+    }
+    for (const [actKey, names] of Object.entries(raw.availabilityByAct)) {
+      if (!/^(0|[1-9]\d*)$/.test(actKey)) return false;
+      if (!Array.isArray(names)) return false;
+      if (!names.every((name) => typeof name === "string")) return false;
+    }
+  }
   return true;
 }
 
@@ -2795,6 +2831,20 @@ function isValidRunState(raw) {
  * missing Vigor entry — never throws on a partially-migrated object. */
 function isRunCompleted(runState) {
   return !!(runState && runState.runCompleted);
+}
+
+/**
+ * Phase A (Act-centric migration): build the `availabilityByAct` map for a
+ * RunState that predates this field. The old flat `availableCharacters`
+ * array only ever meant Act 0's availability (see computeTeamComposition's
+ * `availableNames` doc: it only ever gated `currentActIndex === 0`), so it
+ * becomes Act 0's entry and NOTHING else — no availability is invented for
+ * any other Act, per the migration plan's explicit requirement. Pure, never
+ * throws; a non-array input yields an empty Act 0 entry.
+ */
+function buildAvailabilityByActFromLegacy(availableCharacters) {
+  const list = Array.isArray(availableCharacters) ? availableCharacters : [];
+  return { 0: [...list] };
 }
 
 /**
@@ -2813,6 +2863,12 @@ function isRunCompleted(runState) {
  *   - currentAct: 0 — an index into the same "plannable acts" ordering
  *     getPlannableActs()/computeTeamPlan already use. Not read by any
  *     algorithm yet this phase; stored for Phase 2.2 to consume.
+ *   - availabilityByAct: Phase A (Act-centric migration) — a fresh run only
+ *     ever knows its Act 0 availability up front (same `availableCharacters`
+ *     value, kept for backward compatibility — see the RunState section
+ *     comment above), so this seeds ONLY `{ 0: availableCharacters }`.
+ *     Nothing is inferred for Act 1+; per-Act availability beyond Act 0 is
+ *     out of scope for this phase (no UI/adapter wiring yet).
  */
 function createInitialRunState(roster) {
   const list = Array.isArray(roster) ? roster : [];
@@ -2829,6 +2885,10 @@ function createInitialRunState(roster) {
     currentAct: 0,
     characterVigor,
     availableCharacters,
+    // Phase A: new persistent schema, seeded from the same value as
+    // `availableCharacters` above (Act 0 only) — see buildAvailabilityByActFromLegacy
+    // for the equivalent migration path for a pre-existing RunState.
+    availabilityByAct: buildAvailabilityByActFromLegacy(availableCharacters),
     // Phase 2.6.4 Section 2: every brand-new run starts explicitly
     // un-completed. This is also the ONLY mechanism that ever clears a
     // completed run's terminal state (via startNewRun -> this function),
@@ -2851,7 +2911,12 @@ function serializeRunState(runState) {
  * in — LAZILY, i.e. this does not itself write anything back to
  * localStorage (same "lazy migration" precedent the roster loader already
  * uses for older roster entries) — the field only actually lands in
- * storage the next time something calls saveRunStateToStorage. */
+ * storage the next time something calls saveRunStateToStorage.
+ * Phase A migration: same lazy treatment for `availabilityByAct` — a valid
+ * pre-Phase-A object (no `availabilityByAct` key at all) is returned with
+ * it filled in via buildAvailabilityByActFromLegacy(parsed.availableCharacters)
+ * (Act 0 only, nothing inferred for later Acts), again without writing
+ * anything back to storage itself. */
 function deserializeRunState(json) {
   let parsed;
   try {
@@ -2860,7 +2925,14 @@ function deserializeRunState(json) {
     return null;
   }
   if (!isValidRunState(parsed)) return null;
-  return typeof parsed.runCompleted === "boolean" ? parsed : { ...parsed, runCompleted: false };
+  let result = parsed;
+  if (typeof result.runCompleted !== "boolean") {
+    result = { ...result, runCompleted: false };
+  }
+  if (result.availabilityByAct === undefined) {
+    result = { ...result, availabilityByAct: buildAvailabilityByActFromLegacy(result.availableCharacters) };
+  }
+  return result;
 }
 
 /** Persist a RunState. Best-effort, same convention as

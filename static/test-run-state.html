@@ -365,6 +365,178 @@
       );
     }
 
+    // ---- 9. Phase A — availabilityByAct schema + migration ----
+
+    // 9a. createInitialRunState seeds availabilityByAct with ONLY Act 0,
+    // matching availableCharacters exactly.
+    {
+      const roster = [
+        { name: "A", element: "Pyro", reserve: false, starting: true, power: 4 },
+        { name: "B", element: "Hydro", reserve: true, starting: false, power: 3 },
+        { name: "C", element: "Electro", reserve: false, starting: true, power: 5 },
+      ];
+      const rs = createInitialRunState(roster);
+      report(
+        "9a. createInitialRunState: availabilityByAct chỉ có key '0', khớp đúng availableCharacters",
+        Object.keys(rs.availabilityByAct).length === 1 &&
+          JSON.stringify(rs.availabilityByAct[0].slice().sort()) === JSON.stringify(rs.availableCharacters.slice().sort()),
+        JSON.stringify(rs.availabilityByAct)
+      );
+      report(
+        "9a. availabilityByAct[0] và availableCharacters là 2 mảng ĐỘC LẬP (không alias) — sửa cái này không ảnh hưởng cái kia",
+        rs.availabilityByAct[0] !== rs.availableCharacters
+      );
+      // currentAct/characterVigor/runCompleted vẫn nguyên vẹn, không bị Phase A đụng vào.
+      report(
+        "9a. currentAct/characterVigor/runCompleted vẫn được giữ nguyên như trước Phase A",
+        rs.currentAct === 0 && rs.runCompleted === false && rs.characterVigor.A === RUN_STATE_DEFAULT_VIGOR
+      );
+    }
+
+    // 9b. Serialize/deserialize round-trip preserves availabilityByAct.
+    {
+      const roster = [{ name: "A", element: "Pyro", starting: true, power: 4 }];
+      const rs = createInitialRunState(roster);
+      const back = deserializeRunState(serializeRunState(rs));
+      report(
+        "9b. Round-trip serialize->deserialize giữ nguyên availabilityByAct",
+        JSON.stringify(back.availabilityByAct) === JSON.stringify(rs.availabilityByAct)
+      );
+    }
+
+    // 9c. A legacy RunState (no availabilityByAct key at all, exact old
+    // gtc_run_state_v1 shape from before Phase A) still loads safely, and
+    // its `availableCharacters` migrates to Act 0 — nothing else.
+    {
+      const legacyJson = JSON.stringify({
+        version: RUN_STATE_VERSION,
+        currentAct: 2,
+        characterVigor: { A: 1, B: 0 },
+        availableCharacters: ["A", "B"],
+        runCompleted: false,
+      });
+      const migrated = deserializeRunState(legacyJson);
+      report("9c. RunState cũ (chưa có availabilityByAct) vẫn parse được, không trả về null", migrated !== null);
+      report(
+        "9c. availableCharacters cũ được migrate đúng vào Act 0 của availabilityByAct",
+        JSON.stringify(migrated.availabilityByAct) === JSON.stringify({ 0: ["A", "B"] }),
+        JSON.stringify(migrated.availabilityByAct)
+      );
+      report(
+        "9c. Không có Act nào khác (vd Act 1, Act 2) bị suy luận availability — chỉ đúng Act 0",
+        Object.keys(migrated.availabilityByAct).length === 1 && Object.keys(migrated.availabilityByAct)[0] === "0"
+      );
+      report(
+        "9c. currentAct/characterVigor/runCompleted của RunState cũ được giữ nguyên qua migration",
+        migrated.currentAct === 2 && migrated.characterVigor.A === 1 && migrated.characterVigor.B === 0 && migrated.runCompleted === false
+      );
+      report("9c. isValidRunState chấp nhận RunState cũ (thiếu availabilityByAct) là hợp lệ", isValidRunState(migrated));
+    }
+
+    // 9d. loadOrInitRunState against real localStorage with a pre-Phase-A
+    // saved RunState (simulates an existing user upgrading the app).
+    withRealKeyBackedUp(() => {
+      window.localStorage.setItem(
+        REAL_KEY,
+        JSON.stringify({
+          version: RUN_STATE_VERSION,
+          currentAct: 0,
+          characterVigor: { X: 2 },
+          availableCharacters: ["X"],
+          runCompleted: false,
+        })
+      );
+      const roster = [{ name: "X", element: "Pyro", starting: true, power: 3 }];
+      let threw = false;
+      let loaded = null;
+      try {
+        loaded = loadOrInitRunState(roster);
+      } catch (_) {
+        threw = true;
+      }
+      report(
+        "9d. loadOrInitRunState đọc RunState cũ (trước Phase A) từ localStorage thật -> không throw, availabilityByAct được migrate",
+        !threw && loaded !== null && JSON.stringify(loaded.availabilityByAct) === JSON.stringify({ 0: ["X"] })
+      );
+    });
+
+    // 9e. Lazy migration does NOT itself write back to storage — loading a
+    // legacy RunState leaves the stored JSON untouched (same convention
+    // already established for the runCompleted migration).
+    withRealKeyBackedUp(() => {
+      const legacyRaw = JSON.stringify({
+        version: RUN_STATE_VERSION,
+        currentAct: 0,
+        characterVigor: {},
+        availableCharacters: [],
+        runCompleted: false,
+      });
+      window.localStorage.setItem(REAL_KEY, legacyRaw);
+      loadOrInitRunState([]);
+      report(
+        "9e. Migration availabilityByAct là LAZY — chỉ đọc, không tự ghi đè localStorage khi load",
+        window.localStorage.getItem(REAL_KEY) === legacyRaw
+      );
+    });
+
+    // 9f. isValidRunState: malformed availabilityByAct shapes are rejected
+    // (whole RunState treated as corrupt, same convention as every other
+    // field above), while a well-formed one (including one with extra
+    // future-Act keys, e.g. from a newer client) is accepted.
+    {
+      const base = { version: RUN_STATE_VERSION, currentAct: 0, characterVigor: {}, availableCharacters: [] };
+      report(
+        "9f. availabilityByAct là mảng (không phải object) -> invalid",
+        !isValidRunState({ ...base, availabilityByAct: ["A", "B"] })
+      );
+      report(
+        "9f. availabilityByAct là null -> invalid",
+        !isValidRunState({ ...base, availabilityByAct: null })
+      );
+      report(
+        "9f. availabilityByAct có key không phải số nguyên không âm (vd 'abc') -> invalid",
+        !isValidRunState({ ...base, availabilityByAct: { abc: ["A"] } })
+      );
+      report(
+        "9f. availabilityByAct có key âm (vd '-1') -> invalid",
+        !isValidRunState({ ...base, availabilityByAct: { "-1": ["A"] } })
+      );
+      report(
+        "9f. availabilityByAct có value không phải mảng -> invalid",
+        !isValidRunState({ ...base, availabilityByAct: { 0: "A" } })
+      );
+      report(
+        "9f. availabilityByAct có value là mảng chứa phần tử không phải string -> invalid",
+        !isValidRunState({ ...base, availabilityByAct: { 0: ["A", 2] } })
+      );
+      report(
+        "9f. availabilityByAct hợp lệ, kể cả rỗng {} -> valid",
+        isValidRunState({ ...base, availabilityByAct: {} })
+      );
+      report(
+        "9f. availabilityByAct hợp lệ với nhiều Act (vd Act 0 và Act 1 đều có sẵn) -> valid",
+        isValidRunState({ ...base, availabilityByAct: { 0: ["A"], 1: ["B", "C"] } })
+      );
+    }
+
+    // 9g. deserializeRunState: a fully Phase-A-shaped RunState (already has
+    // availabilityByAct) is NOT re-migrated/altered — passed through as-is.
+    {
+      const alreadyMigrated = {
+        version: RUN_STATE_VERSION,
+        currentAct: 1,
+        characterVigor: { A: 1 },
+        availableCharacters: ["A"],
+        availabilityByAct: { 0: ["A"], 1: ["A", "B"] },
+        runCompleted: false,
+      };
+      const parsed = deserializeRunState(JSON.stringify(alreadyMigrated));
+      report(
+        "9g. RunState đã có sẵn availabilityByAct (từ bản Phase A) -> giữ nguyên, không bị migration ghi đè",
+        JSON.stringify(parsed.availabilityByAct) === JSON.stringify(alreadyMigrated.availabilityByAct)
+      );
+    }
+
     const allPass = resultsEl.querySelectorAll(".fail").length === 0;
     const summary = document.createElement("h2");
     summary.textContent = allPass ? "✅ TẤT CẢ PASS" : "❌ CÓ TEST FAIL";
