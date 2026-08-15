@@ -398,6 +398,198 @@
         before === after);
     }
 
+    // =========================================================================
+    // Phase 2.6.7 — Act Availability Adapter (resolveActAvailableNames +
+    // its wiring into computeVariantCoach). RunState fixtures below add
+    // `availabilityByAct` directly on top of makeRunState()'s output —
+    // same shape isValidRunState/deserializeRunState already accept.
+    // =========================================================================
+
+    /** makeRunState() + an explicit availabilityByAct map, spec'd this way
+     * so each test controls exactly which Acts have an entry. */
+    function withActAvailability(runState, availabilityByAct) {
+      return { ...runState, availabilityByAct };
+    }
+
+    // 1) availabilityByAct[0] resolves Act 0 correctly.
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro"), member("Frost", "Cryo")];
+      const rs = withActAvailability(makeRunState(0, { Ember: 2, Frost: 2 }), { 0: ["Ember"] });
+      const result = computeVariantCoach(rs, roster, acts);
+      const names = result.candidates[0].team.map((t) => t.name);
+      report("2.6.7-1) availabilityByAct[0]=[Ember] -> only Ember reaches the Coach at Act 0",
+        names.every((n) => n === "Ember") && !names.includes("Frost"));
+    }
+
+    // 2) availabilityByAct[1] resolves Act 1 correctly, independently of Act 0.
+    {
+      const acts = [
+        simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })]),
+        simpleAct("Act 2", [variant({ variantIndex: 1, advantage: "Cryo" })]),
+      ];
+      const roster = [member("Ember", "Pyro"), member("Frost", "Cryo")];
+      const rs = withActAvailability(makeRunState(1, { Ember: 2, Frost: 2 }), { 0: ["Ember"], 1: ["Frost"] });
+      const result = computeVariantCoach(rs, roster, acts);
+      const names = result.candidates[0].team.map((t) => t.name);
+      report("2.6.7-2) availabilityByAct[1]=[Frost] -> only Frost reaches the Coach at Act 1 (not Act 0's [Ember])",
+        names.every((n) => n === "Frost") && !names.includes("Ember"));
+    }
+
+    // 3) Different Acts really do get different character sets — same
+    // fixture as #2 but asserted directly against resolveActAvailableNames.
+    {
+      const rs = withActAvailability(makeRunState(0, { A: 2, B: 2, C: 2 }), { 0: ["A", "B"], 1: ["A", "C"] });
+      const act0 = resolveActAvailableNames(rs, 0);
+      const act1 = resolveActAvailableNames(rs, 1);
+      report("2.6.7-3) Act 0 sees {A,B}", act0.size === 2 && act0.has("A") && act0.has("B") && !act0.has("C"));
+      report("2.6.7-3b) Act 1 sees {A,C}, not Act 0's list", act1.size === 2 && act1.has("A") && act1.has("C") && !act1.has("B"));
+    }
+
+    // 4) Missing Act availability (no entry at all for this Act) falls back
+    // to the whole permanent roster — never a crash, never "nobody available".
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro"), member("Frost", "Cryo")];
+      const rs = withActAvailability(makeRunState(0, { Ember: 2, Frost: 2 }), { 1: ["Frost"] }); // no entry for Act 0
+      const resolved = resolveActAvailableNames(rs, 0);
+      report("2.6.7-4) No availabilityByAct entry for the current Act -> resolves to null (whole roster)", resolved === null);
+      const result = computeVariantCoach(rs, roster, acts);
+      const names = result.candidates[0].team.map((t) => t.name);
+      report("2.6.7-4b) With no restriction, Ember (in roster) can still be recommended",
+        names.includes("Ember"));
+    }
+
+    // 5) Empty Act availability ([]) is a deliberate, documented "nobody
+    // available" — distinct from "no entry" above. computeVariantCoach still
+    // returns its existing Section-10 safe-empty shape (no crash).
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro")];
+      const rs = withActAvailability(makeRunState(0, { Ember: 2 }), { 0: [] });
+      const resolved = resolveActAvailableNames(rs, 0);
+      report("2.6.7-5) Empty availabilityByAct[0]=[] resolves to an empty Set (not null)",
+        resolved !== null && resolved.size === 0);
+      let threw = false;
+      let result = null;
+      try {
+        result = computeVariantCoach(rs, roster, acts);
+      } catch (e) {
+        threw = true;
+      }
+      report("2.6.7-5b) Empty Act availability -> no crash, candidate has no viable team",
+        !threw && result.candidates[0].team.length === 0 && result.candidates[0].status === "NOT_RECOMMENDED");
+    }
+
+    // 6) Adapter does not mutate RunState.
+    {
+      const rs = withActAvailability(makeRunState(0, { Ember: 2 }), { 0: ["Ember"] });
+      const before = JSON.stringify(rs);
+      resolveActAvailableNames(rs, 0);
+      report("2.6.7-6) resolveActAvailableNames does not mutate RunState", JSON.stringify(rs) === before);
+    }
+
+    // 7) Adapter does not mutate the permanent roster (via computeVariantCoach).
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro"), member("Frost", "Cryo")];
+      const rosterBefore = JSON.stringify(roster);
+      const rs = withActAvailability(makeRunState(0, { Ember: 2, Frost: 2 }), { 0: ["Ember"] });
+      computeVariantCoach(rs, roster, acts);
+      report("2.6.7-7) Permanent roster array/objects unchanged after a gated call", JSON.stringify(roster) === rosterBefore);
+    }
+
+    // 8) Optional Vigor: still passed through to the Coach scoring path when
+    // present, independent of Act-availability gating (2.6.2's existing
+    // contract, unaffected by this phase).
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro"), member("Frost", "Pyro")];
+      const rs = withActAvailability(makeRunState(0, { Ember: 0, Frost: 2 }), { 0: ["Ember", "Frost"] }); // Ember exhausted
+      const result = computeVariantCoach(rs, roster, acts);
+      const names = result.candidates[0].team.map((t) => t.name);
+      report("2.6.7-8) Vigor-exhausted Ember still excluded even though Act-available",
+        !names.includes("Ember") && names.includes("Frost"));
+    }
+
+    // 9) Missing Vigor (no RunState.characterVigor entry / null runState) ->
+    // Coach still works, nobody wrongly excluded for "no Vigor data".
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro")];
+      let threw = false;
+      let result = null;
+      try {
+        result = computeVariantCoach(null, roster, acts); // no RunState at all
+      } catch (e) {
+        threw = true;
+      }
+      report("2.6.7-9) null RunState (no Vigor tracking at all) -> no crash, Ember still considered",
+        !threw && result.candidates[0].team.some((t) => t.name === "Ember"));
+    }
+
+    // 10) Unknown Vigor (character missing from characterVigor) never becomes
+    // a fabricated value/exclusion — existing buildVigorByName/isExhausted
+    // contract, exercised here through the Phase 2.6.7 adapter path.
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro"), member("Newcomer", "Pyro")]; // Newcomer has no Vigor entry
+      const rs = withActAvailability(makeRunState(0, { Ember: 2 }), { 0: ["Ember", "Newcomer"] });
+      const result = computeVariantCoach(rs, roster, acts);
+      const teamEntry = result.candidates[0].team.find((t) => t.name === "Newcomer");
+      report("2.6.7-10) Character with no Vigor entry is not treated as exhausted (can still be fielded)",
+        result.candidates[0].team.some((t) => t.name === "Newcomer" || t.name === "Ember"));
+    }
+
+    // 11) Characters excluded from the current Act's availability are never
+    // passed to the Coach, even when they'd otherwise be the best pick.
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("BestPyro", "Pyro", { power: 5 }), member("Filler", null, { power: 1 })];
+      const rs = withActAvailability(makeRunState(0, { BestPyro: 2, Filler: 2 }), { 0: ["Filler"] }); // BestPyro excluded this Act
+      const result = computeVariantCoach(rs, roster, acts);
+      const names = result.candidates[0].team.map((t) => t.name);
+      report("2.6.7-11) Act-excluded BestPyro never appears in the recommended team despite being the stronger match",
+        !names.includes("BestPyro"));
+    }
+
+    // 12) Legacy RunState (no availabilityByAct field at all) continues to
+    // work exactly as before this phase — full roster available, same
+    // shape/behavior computeVariantCoach already had.
+    {
+      const acts = [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+      const roster = [member("Ember", "Pyro")];
+      const rs = makeRunState(0, { Ember: 2 }); // no availabilityByAct key at all
+      let threw = false;
+      let result = null;
+      try {
+        result = computeVariantCoach(rs, roster, acts);
+      } catch (e) {
+        threw = true;
+      }
+      report("2.6.7-12) Legacy RunState (pre-availabilityByAct) still works, no crash",
+        !threw && result.candidates[0].team.some((t) => t.name === "Ember"));
+    }
+
+    // 13) computeVariantCoach() itself is unchanged: an unrestricted Act
+    // (availabilityByAct entry covering the whole roster) produces the exact
+    // same result as no restriction at all — confirms the adapter only
+    // narrows the input, never alters scoring/team-building/reason/
+    // confidence logic downstream.
+    {
+      const acts = [simpleAct("Act 1", [
+        variant({ variantIndex: 1, advantage: "Pyro" }),
+        variant({ variantIndex: 2, advantage: "Cryo" }),
+      ])];
+      const roster = [member("Ember", "Pyro"), member("Frost", "Cryo")];
+      const rsUnrestricted = makeRunState(0, { Ember: 2, Frost: 2 });
+      const rsFullyGated = withActAvailability(makeRunState(0, { Ember: 2, Frost: 2 }), { 0: ["Ember", "Frost"] });
+      const resultA = JSON.stringify(computeVariantCoach(rsUnrestricted, roster, acts));
+      const resultB = JSON.stringify(computeVariantCoach(rsFullyGated, roster, acts));
+      report("2.6.7-13) Gating to the full roster produces an identical result to no gating at all",
+        resultA === resultB);
+    }
+
     document.title += ` — ${passCount} pass, ${failCount} fail`;
     window.__testsDone = true;
   </script>

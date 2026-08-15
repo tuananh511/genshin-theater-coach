@@ -1649,6 +1649,54 @@ function buildVariantCoachReason(variant, team, coverage, resourceCostRaw, unkno
 }
 
 /**
+ * Phase 2.6.7 — Act Availability Adapter.
+ *
+ * Resolves WHICH permanent-roster character names are available for a given
+ * Act, from the Act-centric `RunState.availabilityByAct` schema added in
+ * Phase 2.6.6 Phase A (see the RunState section comment further down this
+ * file). This is the smallest piece needed to connect that schema to
+ * computeVariantCoach — it does not touch scoring, team-building, roster
+ * storage, or RunState itself.
+ *
+ * Pure function: never mutates `runState`, never mutates/duplicates roster
+ * data — it only reads the existing name-keyed lists already on RunState.
+ *
+ * Rules (spec Section 1):
+ *   - `availabilityByAct[currentActIndex]` EXISTS (including as an empty
+ *     array): return a Set of exactly those names. An empty array is a
+ *     deliberate "nobody available this Act" result — NOT treated the same
+ *     as "no entry at all" (see below). This is intentional, tested
+ *     behavior, not an accident of `[].length === 0` looking falsy.
+ *   - No entry for `currentActIndex` (key absent), or `runState`/
+ *     `availabilityByAct` missing entirely: return `null`, meaning "no
+ *     restriction — the entire permanent roster is available". Never
+ *     inferred from a neighboring Act's list (e.g. Act 0's entry is never
+ *     reused for Act 1).
+ *
+ * Character identity uses `.name` — the same stable key every other
+ * roster-consuming function in this module already relies on
+ * (computeCharacterScore, buildVigorByName, isValidRunState, etc.).
+ *
+ * `availabilityByAct` keys are plain-object keys, i.e. always strings once
+ * they've round-tripped through JSON (`"0"`, `"1"`, ...) — `currentActIndex`
+ * is coerced with `String()` before lookup so a real integer index always
+ * matches.
+ */
+function resolveActAvailableNames(runState, currentActIndex) {
+  const perAct =
+    runState && typeof runState.availabilityByAct === "object" && runState.availabilityByAct !== null && !Array.isArray(runState.availabilityByAct)
+      ? runState.availabilityByAct
+      : null;
+  if (!perAct) return null; // no availabilityByAct at all -> whole roster available
+
+  const key = String(currentActIndex);
+  if (!Object.prototype.hasOwnProperty.call(perAct, key)) return null; // no entry this Act -> whole roster available
+
+  const names = Array.isArray(perAct[key]) ? perAct[key] : [];
+  return new Set(names); // may legitimately be an empty Set -> nobody available
+}
+
+/**
  * Phase 2.6.3: compare every BattleVariant available for the CURRENT Act
  * (getActVariants) and recommend the most suitable one for `runState`.
  * Pure — no localStorage/RunState/roster/Vigor mutation; safe to call every
@@ -1687,16 +1735,32 @@ function computeVariantCoach(runState, roster, acts) {
   }
 
   const vigorByName = runState ? buildVigorByName(runState, roster) : null;
-  const availableNames =
-    runState && Array.isArray(runState.availableCharacters) ? new Set(runState.availableCharacters) : null;
+  // Phase 2.6.7: Act availability now comes from the adapter (RunState.
+  // availabilityByAct[currentActIndex]) instead of the legacy, Act-0-only
+  // `availableCharacters` field — see resolveActAvailableNames above.
+  // `null` means "no restriction" (whole roster); a Set (possibly empty)
+  // means "only these names".
+  const actAvailableNames = resolveActAvailableNames(runState, currentActIndex);
 
   const scores = computeRosterScores(acts, roster, currentActIndex);
   const scoreByName = new Map(scores.map((s) => [s.name, s]));
 
   // Reuse the real, unmodified Act-level composition call purely for its
-  // Vigor/lock exclusion (unavailable/locked) — see module comment above.
-  const realComposition = computeTeamComposition(acts, roster, currentActIndex, vigorByName, availableNames);
-  const excludedNames = new Set([...realComposition.unavailable, ...realComposition.locked].map((e) => e.name));
+  // Vigor exclusion (`unavailable`) — computeCharacterScore/computeTeamPlan/
+  // computeTeamComposition themselves are untouched by this phase (Section 7
+  // of the spec). `null` is passed for its own `availableNames` param on
+  // purpose: computeTeamComposition's `locked` list is the legacy Act-0-only
+  // gate (see its module comment above) and is intentionally NOT reused here
+  // — Act availability for the Variant Coach is applied uniformly below via
+  // `actAvailableNames` for whichever Act is actually current, not just
+  // Act 0.
+  const realComposition = computeTeamComposition(acts, roster, currentActIndex, vigorByName, null);
+  const excludedNames = new Set(realComposition.unavailable.map((e) => e.name));
+  if (actAvailableNames) {
+    for (const member of roster) {
+      if (!actAvailableNames.has(member.name)) excludedNames.add(member.name);
+    }
+  }
   const availablePool = roster
     .filter((member) => scoreByName.has(member.name) && !excludedNames.has(member.name))
     .map((member) => ({ member, score: scoreByName.get(member.name) }));
