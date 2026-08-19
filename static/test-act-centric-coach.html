@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2.6.8.1 — test Act-centric Coach UI (tab layout: COACH / ĐỘI HÌNH / NHÂN VẬT)</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Phase 2.6.8.1 — Test tab layout &amp; Act Availability editor (fixture cố định, không gọi API thật)</h1>
+  <p>
+    Phase 2.6.8.1 is a UI-only refinement of Phase 2.6.8: same Act-centric data
+    model (availabilityByAct, resolveActAvailableNames, computeVariantCoach —
+    none of these are touched), split into 3 tabs — COACH / ĐỘI HÌNH / NHÂN VẬT
+    — under a persistent Act selector, instead of one long vertical page. This
+    file replaces the pre-tab-refactor version of test-act-centric-coach.html:
+    same underlying data-model coverage (unconfigured vs explicit-empty
+    availability, Act-aware swap gating, Next Act preserving/loading per-Act
+    availability, persistence), PLUS new coverage for the tab layout itself
+    (default tab, switching tabs, Act selection surviving tab switches, the
+    dedicated NHÂN VẬT editor's Select All/Clear All/Cancel/Save, per-Act
+    independence, and stale/invalid roster IDs). Phase 2.6.1–2.6.7 behavior is
+    covered by the existing test-*.html suite, run alongside this one — not
+    duplicated here.
+  </p>
+  <div id="results"></div>
+
+  <!-- Minimal DOM refreshRosterUi() needs, same convention as
+       test-run-coach-dashboard.html. -->
+  <ul id="roster-list"></ul>
+  <div id="team-plan"></div>
+  <section id="run-coach-dashboard"></section>
+
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    // =========================================================================
+    // Fixture helpers — same shapes/conventions as test-run-coach-dashboard.html.
+    // =========================================================================
+
+    function variant({ variantIndex = 1, advantage = null, target = null, level_raw = null, enemies = null, waves = null }) {
+      return {
+        variant_index: variantIndex,
+        target,
+        level_raw,
+        advantage,
+        waves: waves !== null ? waves : enemies !== null ? [enemies] : [],
+      };
+    }
+    function actWith(actName, battles) {
+      return { act_name: actName, battles: battles.map((b) => ({ battle_name: b.name, stage_effects: b.stageEffects || [], variants: b.variants })) };
+    }
+    function simpleAct(actName, variants, battleName = "B0") {
+      return actWith(actName, [{ name: battleName, variants }]);
+    }
+    function member(name, element, { power = 3, combatRole = "Unassigned" } = {}) {
+      return { name, element, power, combatRole, reserve: false, starting: false };
+    }
+    function makeRunState(currentAct, vigorMap, availabilityByAct, runCompleted) {
+      return {
+        version: RUN_STATE_VERSION,
+        currentAct,
+        characterVigor: { ...vigorMap },
+        availableCharacters: Object.keys(vigorMap),
+        availabilityByAct: availabilityByAct ? { ...availabilityByAct } : undefined,
+        runCompleted: runCompleted === true,
+      };
+    }
+    function resetUiState() {
+      runCoachUiState = { actIndex: null, selectedVariantKey: null, teamOverride: null, completing: false, draftAvailabilityNames: null };
+      dashboardActiveTab = "coach"; // required default tab
+    }
+
+    // Two-Act fixture: Act 1 has two symmetric variants, Act 2 a lone one —
+    // same shape/reasoning as test-run-coach-dashboard.html's baseActs.
+    function twoActs() {
+      return [
+        simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" }), variant({ variantIndex: 2, advantage: "Cryo" })]),
+        simpleAct("Act 2", [variant({ variantIndex: 1, advantage: "Anemo" })]),
+      ];
+    }
+    function baseRoster() {
+      return [
+        member("Ember", "Pyro"),
+        member("Frost", "Cryo"),
+        member("Gale", "Anemo"),
+        member("Filler1", null),
+        member("Filler2", null),
+        member("Filler3", null),
+      ];
+    }
+    function baseVigor() {
+      return { Ember: 2, Frost: 2, Gale: 2, Filler1: 2, Filler2: 2, Filler3: 2 };
+    }
+
+    // A small harness that wires the same callback shape refreshRosterUi()
+    // uses in app.js (onSwitchTab / onToggleAvailabilityName /
+    // onSelectAllAvailability / onClearAllAvailability / onSaveAvailability /
+    // onCancelAvailability / onActChange), but against local `rs`/`container`
+    // variables instead of the full page/localStorage — same pattern the
+    // rest of this file's completeAct()/setActAvailability() tests already
+    // use, just wired through real DOM clicks this time.
+    function makeHarness(initialRunState, roster, acts) {
+      let rs = initialRunState;
+      let model = buildRunCoachModel(rs, roster, acts);
+      const container = document.createElement("div");
+      function rerender() {
+        model = buildRunCoachModel(rs, roster, acts);
+        renderRunCoachDashboard(container, model, callbacks);
+      }
+      const callbacks = {
+        onActChange: (idx) => {
+          rs = setCurrentAct(rs, idx);
+          rerender();
+        },
+        onSwitchTab: (tabId) => {
+          dashboardActiveTab = tabId;
+          rerender();
+        },
+        onToggleAvailabilityName: (name) => {
+          const draft = new Set(model.availabilityDraftNames);
+          if (draft.has(name)) draft.delete(name);
+          else draft.add(name);
+          runCoachUiState = { ...runCoachUiState, draftAvailabilityNames: Array.from(draft) };
+          rerender();
+        },
+        onSelectAllAvailability: () => {
+          runCoachUiState = { ...runCoachUiState, draftAvailabilityNames: model.availability.rosterNames.slice() };
+          rerender();
+        },
+        onClearAllAvailability: () => {
+          runCoachUiState = { ...runCoachUiState, draftAvailabilityNames: [] };
+          rerender();
+        },
+        onSaveAvailability: () => {
+          rs = setActAvailability(rs, model.currentActIndex, model.availabilityDraftNames);
+          runCoachUiState = { ...runCoachUiState, draftAvailabilityNames: null };
+          rerender();
+        },
+        onCancelAvailability: () => {
+          runCoachUiState = { ...runCoachUiState, draftAvailabilityNames: null };
+          rerender();
+        },
+      };
+      rerender();
+      return {
+        get rs() { return rs; },
+        get model() { return model; },
+        container,
+        rerender,
+      };
+    }
+
+    // =========================================================================
+    // 1) Current Act is clearly rendered (title + Act tabs, OUTSIDE the 3
+    //    view-mode tabs).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      const container = document.createElement("div");
+      renderRunCoachDashboard(container, model, {});
+      const title = container.querySelector(".run-coach__act-title");
+      report("1) Current Act rendered in the header", !!title && title.textContent.includes("Act 1"));
+      const tabs = container.querySelectorAll(".run-coach__act-tab");
+      report("1b) Act tabs rendered, one per plannable Act", tabs.length === 2);
+      const currentTab = container.querySelector(".run-coach__act-tab--current");
+      report("1c) Exactly one Act tab marked current, matching the Act shown", !!currentTab && currentTab.textContent.includes("Act 1"));
+      const dashTabs = container.querySelectorAll(".run-coach__dash-tab");
+      // Phase 2.6.10: a 4th tab (SỰ KIỆN — current Vigor + Vigor Restore
+      // Event) was added alongside COACH/ĐỘI HÌNH/NHÂN VẬT.
+      report("1d) The 4 view-mode tabs (COACH/ĐỘI HÌNH/NHÂN VẬT/SỰ KIỆN) render alongside the Act tabs", dashTabs.length === 4);
+    }
+
+    // =========================================================================
+    // Default tab = COACH.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      const model = buildRunCoachModel(rs, roster, acts);
+      report("Default tab is 'coach'", model.activeTab === "coach");
+      const container = document.createElement("div");
+      renderRunCoachDashboard(container, model, {});
+      const currentDashTab = container.querySelector(".run-coach__dash-tab--current");
+      report("Default tab button marked current is COACH", !!currentDashTab && currentDashTab.textContent === "COACH");
+      report("COACH RECOMMENDATION section renders by default", !!container.querySelector(".run-coach__coach-section"));
+      report("CURRENT TEAM section does NOT render on the default (COACH) tab", !container.querySelector(".run-coach__team-section"));
+      report("The Available-Characters editor does NOT render on the default (COACH) tab", !container.querySelector(".availability-editor"));
+    }
+
+    // =========================================================================
+    // Switching tabs: COACH -> ĐỘI HÌNH -> NHÂN VẬT, each shows only its own
+    // content and hides the others. Also: switching tabs does not reset Act,
+    // selected Variant, team override, or the availability draft; switching
+    // Act does not reset the active tab.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      const h = makeHarness(makeRunState(0, baseVigor()), roster, acts);
+
+      h.container.querySelectorAll(".run-coach__dash-tab").forEach((btn) => {
+        if (btn.textContent === "ĐỘI HÌNH") btn.dispatchEvent(new Event("click", { bubbles: true }));
+      });
+      report("Switching tabs: ĐỘI HÌNH tab shows CURRENT TEAM", !!h.container.querySelector(".run-coach__team-section"));
+      report("Switching tabs: ĐỘI HÌNH tab shows the Next Act action", !!h.container.querySelector(".run-coach__complete-btn"));
+      report("Switching tabs: ĐỘI HÌNH tab hides the Coach recommendation section", !h.container.querySelector(".run-coach__coach-section"));
+      report("Switching tabs: ĐỘI HÌNH tab hides the Available-Characters editor", !h.container.querySelector(".availability-editor"));
+
+      h.container.querySelectorAll(".run-coach__dash-tab").forEach((btn) => {
+        if (btn.textContent === "NHÂN VẬT") btn.dispatchEvent(new Event("click", { bubbles: true }));
+      });
+      report("Switching tabs: NHÂN VẬT tab shows the Availability editor", !!h.container.querySelector(".availability-editor"));
+      report("Switching tabs: NHÂN VẬT tab hides CURRENT TEAM", !h.container.querySelector(".run-coach__team-section"));
+      report("Switching tabs: NHÂN VẬT tab hides the Coach recommendation section", !h.container.querySelector(".run-coach__coach-section"));
+
+      report("Act selection remains intact across tab changes (still Act 1)", h.model.currentActIndex === 0);
+      report("Current RunState.currentAct also unaffected by tab switches", h.rs.currentAct === 0);
+    }
+
+    // =========================================================================
+    // Switching tabs must not reset selected Variant / team override, and
+    // switching Act must not reset the active tab.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      const h = makeHarness(makeRunState(0, baseVigor()), roster, acts);
+
+      // Pick the Cryo alternative manually (a variant override), then switch
+      // tabs back and forth — the override must survive.
+      runCoachUiState = { ...runCoachUiState, selectedVariantKey: { battleName: "B0", variantIndex: 2 } };
+      h.rerender();
+      report("Variant override applied before switching tabs", h.model.isVariantOverridden === true);
+      h.container.querySelectorAll(".run-coach__dash-tab").forEach((btn) => {
+        if (btn.textContent === "ĐỘI HÌNH") btn.dispatchEvent(new Event("click", { bubbles: true }));
+      });
+      report("Switching to ĐỘI HÌNH does not clear the variant override", h.model.isVariantOverridden === true);
+      h.container.querySelectorAll(".run-coach__dash-tab").forEach((btn) => {
+        if (btn.textContent === "COACH") btn.dispatchEvent(new Event("click", { bubbles: true }));
+      });
+      report("Switching back to COACH still shows the same variant override", h.model.isVariantOverridden === true);
+
+      // Now switch to NHÂN VẬT and confirm switching ACT does not bounce the
+      // tab back to COACH.
+      h.container.querySelectorAll(".run-coach__dash-tab").forEach((btn) => {
+        if (btn.textContent === "NHÂN VẬT") btn.dispatchEvent(new Event("click", { bubbles: true }));
+      });
+      report("On NHÂN VẬT tab before an Act change", h.model.activeTab === "nhan-vat");
+      h.container.querySelectorAll(".run-coach__act-tab").forEach((btn) => {
+        if (btn.textContent.includes("Act 2")) btn.dispatchEvent(new Event("click", { bubbles: true }));
+      });
+      report("Act change (Act 1 -> Act 2) succeeded", h.model.currentActIndex === 1);
+      report("Switching Act does not reset the active tab away from NHÂN VẬT", h.model.activeTab === "nhan-vat");
+    }
+
+    // =========================================================================
+    // Unconfigured Act uses all roster — verified both at the data-model
+    // level (unaffected by this refinement) and via the NHÂN VẬT tab's
+    // rendered checkbox state / "Đã chọn: N / Total" line.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor()); // no availabilityByAct at all
+      const model = buildRunCoachModel(rs, roster, acts);
+      report("Unconfigured Act: availability.configured === false", model.availability.configured === false);
+      report(
+        "Unconfigured Act: effectiveNames === full roster",
+        model.availability.effectiveNames.length === roster.length &&
+          roster.every((m) => model.availability.effectiveNames.includes(m.name))
+      );
+      dashboardActiveTab = "nhan-vat";
+      const container = document.createElement("div");
+      const model2 = buildRunCoachModel(rs, roster, acts);
+      renderRunCoachDashboard(container, model2, {});
+      const checkboxes = Array.from(container.querySelectorAll(".availability-editor__item input[type=checkbox]"));
+      report("NHÂN VẬT tab: unconfigured Act -> every checkbox starts checked", checkboxes.length === roster.length && checkboxes.every((cb) => cb.checked));
+      const countLine = container.querySelector(".availability-editor__count");
+      report(`NHÂN VẬT tab: count line reads "${roster.length} / ${roster.length}"`, !!countLine && countLine.textContent.includes(`${roster.length} / ${roster.length}`));
+    }
+
+    // =========================================================================
+    // Explicit empty Act does not use all roster — same, at both levels.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor(), { 0: [] }); // explicit empty
+      const model = buildRunCoachModel(rs, roster, acts);
+      report("Explicit empty Act: availability.configured === true", model.availability.configured === true);
+      report("Explicit empty Act: effectiveNames is empty (not the full roster)", model.availability.effectiveNames.length === 0);
+      report("An explicit empty Act yields no viable team candidates from computeVariantCoach", model.variantCoach.recommendedVariant === null);
+
+      dashboardActiveTab = "nhan-vat";
+      const container = document.createElement("div");
+      const model2 = buildRunCoachModel(rs, roster, acts);
+      renderRunCoachDashboard(container, model2, {});
+      const checkboxes = Array.from(container.querySelectorAll(".availability-editor__item input[type=checkbox]"));
+      report("NHÂN VẬT tab: explicit-empty Act -> no checkbox starts checked", checkboxes.length === roster.length && checkboxes.every((cb) => !cb.checked));
+      const countLine = container.querySelector(".availability-editor__count");
+      report(`NHÂN VẬT tab: count line reads "0 / ${roster.length}"`, !!countLine && countLine.textContent.includes(`0 / ${roster.length}`));
+    }
+
+    // =========================================================================
+    // A configured non-empty Act drives the Coach's team-building pool.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor(), { 0: ["Ember", "Filler1", "Filler2", "Filler3"] }); // Frost excluded
+      const model = buildRunCoachModel(rs, roster, acts);
+      report(
+        "Configured Act: effectiveNames matches exactly the saved set",
+        model.availability.effectiveNames.length === 4 && !model.availability.effectiveNames.includes("Frost")
+      );
+      const cryoCandidate = model.variantCoach.candidates.find((c) => c.variantIndex === 2); // the Cryo-advantage variant
+      report(
+        "Coach's own candidate team for the Cryo variant never includes the excluded character",
+        !!cryoCandidate && !cryoCandidate.team.some((t) => t.name === "Frost")
+      );
+    }
+
+    // =========================================================================
+    // Characters unavailable for current Act cannot be selected for team
+    // (Act-aware swap gating — unaffected by this UI-only refinement).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor(), { 0: ["Ember", "Filler1", "Filler2", "Filler3"] });
+      const model = buildRunCoachModel(rs, roster, acts);
+      const anyEligiblePoolIncludesFrost = model.pendingTeamEntries.some((e) => e.eligiblePool.some((c) => c.name === "Frost"));
+      report("Frost (Act-excluded) never appears in any pending-team slot's eligible swap pool", !anyEligiblePoolIncludesFrost);
+      const swapped = swapTeamMember(model.pendingTeamNames, model.pendingTeamNames[0], "Frost");
+      const validation = validateFinalTeam(swapped, roster, buildVigorByName(rs, roster), model.availability.configured ? new Set(model.availability.effectiveNames) : null);
+      report("Manually forcing Frost onto the final team fails validation (Next Act would be blocked)", validation.valid === false);
+    }
+
+    // =========================================================================
+    // Availability editor — real clicks through the harness: select,
+    // deselect, Select All, Clear All, Cancel, Save.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      const h = makeHarness(makeRunState(0, baseVigor()), roster, acts); // unconfigured Act 1
+      h.container.querySelectorAll(".run-coach__dash-tab").forEach((btn) => {
+        if (btn.textContent === "NHÂN VẬT") btn.dispatchEvent(new Event("click", { bubbles: true }));
+      });
+
+      const findCheckbox = (name) =>
+        Array.from(h.container.querySelectorAll(".availability-editor__item")).find((li) => li.textContent.includes(name)).querySelector("input");
+
+      // Deselect Frost.
+      findCheckbox("Frost").dispatchEvent(new Event("change", { bubbles: true }));
+      report("Availability editor: deselecting a character unchecks it", findCheckbox("Frost").checked === false);
+      report("...and removes it from the draft", !h.model.availabilityDraftNames.includes("Frost"));
+
+      // Re-select Frost.
+      findCheckbox("Frost").dispatchEvent(new Event("change", { bubbles: true }));
+      report("Availability editor: re-selecting a character checks it again", findCheckbox("Frost").checked === true);
+
+      // XÓA TẤT CẢ (Clear All).
+      const clearAllBtn = h.container.querySelector(".availability-editor__clear-all-btn");
+      report("XÓA TẤT CẢ button is labeled exactly 'XÓA TẤT CẢ'", !!clearAllBtn && clearAllBtn.textContent === "XÓA TẤT CẢ");
+      clearAllBtn.dispatchEvent(new Event("click", { bubbles: true }));
+      report("XÓA TẤT CẢ: every checkbox is now unchecked", Array.from(h.container.querySelectorAll(".availability-editor__item input")).every((cb) => !cb.checked));
+      report("XÓA TẤT CẢ: draft is empty", h.model.availabilityDraftNames.length === 0);
+      report("XÓA TẤT CẢ: RunState is NOT yet touched (only Save writes it)", h.rs.availabilityByAct === undefined);
+
+      // CHỌN TẤT CẢ (Select All).
+      const selectAllBtn = h.container.querySelector(".availability-editor__select-all-btn");
+      report("CHỌN TẤT CẢ button is labeled exactly 'CHỌN TẤT CẢ'", !!selectAllBtn && selectAllBtn.textContent === "CHỌN TẤT CẢ");
+      selectAllBtn.dispatchEvent(new Event("click", { bubbles: true }));
+      report("CHỌN TẤT CẢ: every checkbox is now checked", Array.from(h.container.querySelectorAll(".availability-editor__item input")).every((cb) => cb.checked));
+      report(
+        "CHỌN TẤT CẢ: draft contains exactly the current permanent roster",
+        h.model.availabilityDraftNames.length === roster.length && roster.every((m) => h.model.availabilityDraftNames.includes(m.name))
+      );
+
+      // HỦY (Cancel) after making an unsaved edit.
+      findCheckbox("Frost").dispatchEvent(new Event("change", { bubbles: true })); // deselect -> unsaved draft
+      report("Unsaved edit before Cancel: Frost unchecked", !h.model.availabilityDraftNames.includes("Frost"));
+      const cancelBtn = h.container.querySelector(".availability-editor__cancel-btn");
+      report("Cancel button is labeled exactly 'HỦY'", !!cancelBtn && cancelBtn.textContent === "HỦY");
+      cancelBtn.dispatchEvent(new Event("click", { bubbles: true }));
+      report("HỦY: RunState.availabilityByAct is still untouched (Act 1 still unconfigured)", h.rs.availabilityByAct === undefined);
+      report("HỦY: display reverts to the real persisted effective set (whole roster, unconfigured)", h.model.availabilityDraftNames.length === roster.length);
+
+      // LƯU (Save) an actual selection.
+      findCheckbox("Frost").dispatchEvent(new Event("change", { bubbles: true })); // deselect Frost
+      const saveBtn = h.container.querySelector(".availability-editor__save-btn");
+      report("Save button is labeled exactly 'LƯU'", !!saveBtn && saveBtn.textContent === "LƯU");
+      saveBtn.dispatchEvent(new Event("click", { bubbles: true }));
+      report(
+        "LƯU: availabilityByAct[0] now holds exactly the saved selection (Frost excluded)",
+        Array.isArray(h.rs.availabilityByAct["0"]) &&
+          h.rs.availabilityByAct["0"].length === roster.length - 1 &&
+          !h.rs.availabilityByAct["0"].includes("Frost")
+      );
+      report("LƯU: Coach recomputes — Frost is now excluded from every candidate team", !h.model.variantCoach.candidates.some((c) => c.team.some((t) => t.name === "Frost")));
+    }
+
+    // =========================================================================
+    // Different availability per Act — each Act's editor is fully
+    // independent; saving one Act's selection never touches another's.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      let rs = makeRunState(0, baseVigor(), { 0: ["Ember"], 1: ["Gale", "Filler1"] });
+
+      const modelAct1 = buildRunCoachModel(rs, roster, acts);
+      report("Different availability per Act: Act 1 resolves its own set (only Ember)", modelAct1.availability.effectiveNames.length === 1 && modelAct1.availability.effectiveNames[0] === "Ember");
+
+      rs = setCurrentAct(rs, 1);
+      const modelAct2 = buildRunCoachModel(rs, roster, acts);
+      report(
+        "Different availability per Act: Act 2 resolves its own, different set (Gale + Filler1)",
+        modelAct2.availability.effectiveNames.length === 2 &&
+          modelAct2.availability.effectiveNames.includes("Gale") &&
+          modelAct2.availability.effectiveNames.includes("Filler1")
+      );
+
+      // Saving Act 2's editor with a totally different selection must not
+      // touch Act 1's entry.
+      rs = setActAvailability(rs, 1, ["Filler2", "Filler3"]);
+      report(
+        "Saving Act 2's availability does not modify Act 1's",
+        Array.isArray(rs.availabilityByAct["0"]) && rs.availabilityByAct["0"].length === 1 && rs.availabilityByAct["0"][0] === "Ember"
+      );
+      report(
+        "...and Act 2's own entry is exactly what was just saved",
+        Array.isArray(rs.availabilityByAct["1"]) && rs.availabilityByAct["1"].length === 2 && rs.availabilityByAct["1"].includes("Filler2") && rs.availabilityByAct["1"].includes("Filler3")
+      );
+    }
+
+    // =========================================================================
+    // Stale/invalid character IDs are safely ignored (season/roster change):
+    // a saved availabilityByAct entry naming a character that no longer
+    // exists in the current permanent roster must not crash the render, must
+    // not appear as a row, and must not wipe the REST of that Act's valid
+    // selections.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster(); // does NOT include "OldSeasonChar"
+      const rs = makeRunState(0, baseVigor(), { 0: ["Ember", "OldSeasonChar", "Frost"] });
+      let threw = false;
+      let model;
+      try {
+        model = buildRunCoachModel(rs, roster, acts);
+      } catch (e) {
+        threw = true;
+      }
+      report("Stale roster ID: buildRunCoachModel does not throw", threw === false);
+      report(
+        "Stale roster ID: effectiveNames keeps the still-valid selections (Ember, Frost) without inventing anything",
+        model.availability.effectiveNames.length === 2 &&
+          model.availability.effectiveNames.includes("Ember") &&
+          model.availability.effectiveNames.includes("Frost") &&
+          !model.availability.effectiveNames.includes("OldSeasonChar")
+      );
+      report(
+        "Stale roster ID: rosterNames (the editor's row list) never includes it either",
+        !model.availability.rosterNames.includes("OldSeasonChar")
+      );
+
+      dashboardActiveTab = "nhan-vat";
+      const container = document.createElement("div");
+      let renderThrew = false;
+      try {
+        const model2 = buildRunCoachModel(rs, roster, acts);
+        renderRunCoachDashboard(container, model2, {});
+      } catch (e) {
+        renderThrew = true;
+      }
+      report("Stale roster ID: NHÂN VẬT tab render does not throw/crash", renderThrew === false);
+      const rows = Array.from(container.querySelectorAll(".availability-editor__item"));
+      report("Stale roster ID: no row is rendered for the stale name", !rows.some((li) => li.textContent.includes("OldSeasonChar")));
+      report("Stale roster ID: exactly one row per CURRENT roster member (no fabricated replacement rows)", rows.length === roster.length);
+      const emberCb = rows.find((li) => li.textContent.includes("Ember")).querySelector("input");
+      report("Stale roster ID: the still-valid 'Ember' selection remains checked (not wiped)", emberCb.checked === true);
+    }
+
+    // =========================================================================
+    // Manual team override remains distinguishable (CURRENT TEAM title
+    // changes when the team was manually swapped) — now on the ĐỘI HÌNH tab.
+    // =========================================================================
+    {
+      resetUiState();
+      dashboardActiveTab = "doi-hinh";
+      const acts = twoActs();
+      const roster = baseRoster();
+      const rs = makeRunState(0, baseVigor());
+      let model = buildRunCoachModel(rs, roster, acts);
+      const container = document.createElement("div");
+      renderRunCoachDashboard(container, model, {});
+      let teamTitle = Array.from(container.querySelectorAll(".run-coach__section-title")).find((h) => h.textContent.startsWith("CURRENT TEAM"));
+      report("Unmodified team: title has no 'modified' marker", !!teamTitle && teamTitle.textContent === "CURRENT TEAM");
+
+      runCoachUiState = { ...runCoachUiState, teamOverride: swapTeamMember(model.pendingTeamNames, model.pendingTeamNames[0], model.pendingTeamEntries[0].eligiblePool[0].name) };
+      model = buildRunCoachModel(rs, roster, acts);
+      const container2 = document.createElement("div");
+      renderRunCoachDashboard(container2, model, {});
+      teamTitle = Array.from(container2.querySelectorAll(".run-coach__section-title")).find((h) => h.textContent.startsWith("CURRENT TEAM"));
+      report("Manually swapped team: title is visibly marked as modified", !!teamTitle && teamTitle.textContent.includes("ĐÃ CHỈNH SỬA"));
+    }
+
+    // =========================================================================
+    // Next Act: preserves previous Act's availability, loads (or falls back
+    // for) its own, and never invents/copies one Act's availability into
+    // another. Unaffected by the tab refactor (pure RunState logic).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = twoActs();
+      const roster = baseRoster();
+      let rs = makeRunState(0, baseVigor(), { 0: ["Ember", "Filler1", "Filler2", "Filler3"] });
+
+      const beforeModel = buildRunCoachModel(rs, roster, acts);
+      const result = completeAct(rs, beforeModel.pendingTeamNames, 0, beforeModel.plannableActs.length);
+      report("Next Act: completeAct succeeds and advances currentAct", result.success === true && result.runState.currentAct === 1);
+      rs = result.runState;
+
+      report(
+        "Next Act preserves the previous Act's availability configuration",
+        Array.isArray(rs.availabilityByAct["0"]) && rs.availabilityByAct["0"].length === 4 && rs.availabilityByAct["0"].includes("Ember")
+      );
+      const afterModel = buildRunCoachModel(rs, roster, acts);
+      report(
+        "Next Act loads its OWN availability (Act 2 has none configured -> falls back to whole roster)",
+        afterModel.availability.configured === false && afterModel.availability.effectiveNames.length === roster.length
+      );
+      report(
+        "No automatic availability inference: Act 2's availabilityByAct entry was never created by advancing",
+        !Object.prototype.hasOwnProperty.call(rs.availabilityByAct, "1")
+      );
+    }
+
+    // =========================================================================
+    // Persistence: availabilityByAct round-trips through serialize/deserialize
+    // (same mechanism the real page's localStorage layer already uses).
+    // Unaffected by the tab refactor.
+    // =========================================================================
+    {
+      let rs = makeRunState(0, baseVigor());
+      rs = setActAvailability(rs, 0, ["Ember", "Gale"]);
+      const roundTripped = deserializeRunState(serializeRunState(rs));
+      report(
+        "availabilityByAct round-trips through serialize/deserialize unchanged",
+        !!roundTripped && JSON.stringify(roundTripped.availabilityByAct) === JSON.stringify(rs.availabilityByAct)
+      );
+    }
+
+    // =========================================================================
+    // Error status includes a working "Thử lại" retry action (setStatus,
+    // unaffected by this refinement — no change this phase).
+    // =========================================================================
+    {
+      const statusEl = document.createElement("section");
+      let retried = false;
+      setStatus(statusEl, "error", "Không tải được dữ liệu mùa hiện tại", () => { retried = true; });
+      const retryBtn = statusEl.querySelector(".status__retry-btn");
+      report("Error status renders a 'Thử lại' retry button", !!retryBtn && retryBtn.textContent === "Thử lại");
+      if (retryBtn) retryBtn.dispatchEvent(new Event("click", { bubbles: true }));
+      report("Clicking 'Thử lại' invokes the retry callback", retried === true);
+    }
+
+    // =========================================================================
+    // Loading state still appears near the top of the application — checked
+    // against the real static/index.html DOM order. Unaffected by this
+    // UI-only refinement (index.html was not touched this phase).
+    // =========================================================================
+    /** fetch() isn't available in every test-runner environment (e.g. some
+     * headless DOM harnesses) — XMLHttpRequest is the portable fallback,
+     * same content either way (a same-origin GET of the real index.html). */
+    function fetchText(url) {
+      if (typeof fetch === "function") {
+        return fetch(url).then((res) => res.text());
+      }
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", url, true);
+        xhr.onload = () => resolve(xhr.responseText);
+        xhr.onerror = () => reject(new Error("XHR failed loading " + url));
+        xhr.send();
+      });
+    }
+
+    (async () => {
+      try {
+        const html = await fetchText("index.html");
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const statusEl = doc.getElementById("status");
+        const seasonBar = doc.querySelector(".season-bar");
+        const runCoach = doc.getElementById("run-coach-dashboard");
+
+        report("#status exists in index.html", !!statusEl);
+        const beforeSeasonBar =
+          !!statusEl && !!seasonBar && (statusEl.compareDocumentPosition(seasonBar) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+        report("#status appears BEFORE the season bar (near the very top)", beforeSeasonBar);
+        const beforeDashboard =
+          !!statusEl && !!runCoach && (statusEl.compareDocumentPosition(runCoach) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+        report("#status appears BEFORE the run-coach dashboard", beforeDashboard);
+      } catch (e) {
+        report("Could not fetch index.html to verify DOM order", false, e.message);
+      }
+
+      const allPass = resultsEl.querySelectorAll(".fail").length === 0;
+      const summary = document.createElement("h2");
+      summary.textContent = allPass ? "✅ TẤT CẢ PASS" : "❌ CÓ TEST FAIL";
+      summary.style.color = allPass ? "#0a7a2f" : "#b00020";
+      resultsEl.prepend(summary);
+      window.__testsDone = true;
+      window.__testsAllPass = allPass;
+    })();
+  </script>
+</body>
+</html>

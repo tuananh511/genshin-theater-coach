@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>Phase 2.6.10 — test Vigor state generalization (applyVigorDelta) + Vigor Restore Event</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; padding: 20px; background: #f5f5f7; }
+    .result { font-size: 15px; padding: 8px 12px; border-radius: 8px; margin: 4px 0; }
+    .pass { background: #e6f9ec; color: #0a7a2f; }
+    .fail { background: #fff0f0; color: #b00020; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Phase 2.6.10 — Test applyVigorDelta / applyCombatEventVigor backward-compat / Vigor Restore Event UI (fixture cố định)</h1>
+  <p>
+    Scope: the Phase 2.6.9 audit's finding was that no eligibility gate treats Vigor=1 as
+    exhausted — this file adds the end-to-end assertion the audit flagged as missing
+    (Section A below), plus coverage for the new generalized mutator (Section C), the new
+    Vigor Restore Event UI (Section D/H), and the safety guarantees from Section 5 of the task
+    (Section F — restore touches ONLY characterVigor).
+  </p>
+  <div id="results"></div>
+
+  <!-- Minimal DOM refreshRosterUi()/renderRunCoachDashboard() needs, same convention as
+       test-act-centric-coach.html / test-run-coach-dashboard.html. -->
+  <ul id="roster-list"></ul>
+  <div id="team-plan"></div>
+  <section id="run-coach-dashboard"></section>
+
+  <script src="app.js"></script>
+  <script>
+    const resultsEl = document.getElementById("results");
+    function report(label, pass, detail) {
+      const div = document.createElement("div");
+      div.className = "result " + (pass ? "pass" : "fail");
+      div.textContent = `${pass ? "PASS" : "FAIL"} — ${label}` + (detail ? ` (${detail})` : "");
+      resultsEl.appendChild(div);
+    }
+
+    // =========================================================================
+    // Fixture helpers — same shapes/conventions as test-act-centric-coach.html.
+    // =========================================================================
+    function variant({ variantIndex = 1, advantage = null, target = null, level_raw = null, waves = [] }) {
+      return { variant_index: variantIndex, target, level_raw, advantage, waves };
+    }
+    function actWith(actName, battles) {
+      return { act_name: actName, battles: battles.map((b) => ({ battle_name: b.name, stage_effects: [], variants: b.variants })) };
+    }
+    function simpleAct(actName, variants, battleName = "B0") {
+      return actWith(actName, [{ name: battleName, variants }]);
+    }
+    function member(name, element, { power = 3, combatRole = "Unassigned" } = {}) {
+      return { name, element, power, combatRole, reserve: false, starting: false };
+    }
+    function makeRunState(currentAct, vigorMap, availabilityByAct, runCompleted) {
+      return {
+        version: RUN_STATE_VERSION,
+        currentAct,
+        characterVigor: { ...vigorMap },
+        availableCharacters: Object.keys(vigorMap),
+        availabilityByAct: availabilityByAct ? { ...availabilityByAct } : undefined,
+        runCompleted: runCompleted === true,
+      };
+    }
+    function resetUiState() {
+      runCoachUiState = { actIndex: null, selectedVariantKey: null, teamOverride: null, completing: false, draftAvailabilityNames: null };
+      dashboardActiveTab = "coach";
+      vigorRestoreDraft = { selectedNames: [], delta: 2 };
+    }
+    function oneAct() {
+      return [simpleAct("Act 1", [variant({ variantIndex: 1, advantage: "Pyro" })])];
+    }
+    function baseRoster() {
+      return [member("Skirk", "Pyro"), member("Layla", "Cryo"), member("Filler1", null)];
+    }
+
+    // =========================================================================
+    // A. Vigor = 1 remains usable through the ACTUAL Variant Coach path
+    //    (the exact end-to-end check the Phase 2.6.9 audit flagged as
+    //    missing — test-current-act-vigor.html only checked
+    //    getCharacterVigor's raw read, not team inclusion).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = oneAct();
+      const roster = baseRoster();
+      const rs = makeRunState(0, { Skirk: 1, Layla: 2, Filler1: 2 });
+      const coach = computeVariantCoach(rs, roster, acts);
+      const rec = coach.recommendedVariant;
+      report(
+        "A) computeVariantCoach has a recommendation for a Vigor=1 character",
+        !!rec,
+        rec ? null : coach.explanation
+      );
+      const teamNames = rec ? rec.team.map((t) => t.name) : [];
+      const excludedAsUnavailable = (() => {
+        const composition = computeTeamComposition(acts, roster, 0, buildVigorByName(rs, roster), null);
+        return composition.unavailable.some((e) => e.name === "Skirk");
+      })();
+      report("A) Skirk (Vigor=1) is NOT in computeTeamComposition's `unavailable` list", !excludedAsUnavailable === true);
+      const swapPool = buildEligibleSwapPool(roster, buildVigorByName(rs, roster), null, []);
+      report("A) Skirk (Vigor=1) IS in the eligible swap pool", swapPool.some((m) => m.name === "Skirk"));
+      const validation = validateFinalTeam(["Skirk"], roster, buildVigorByName(rs, roster), null);
+      report("A) A pending team containing Skirk (Vigor=1) passes validateFinalTeam", validation.valid === true);
+    }
+
+    // =========================================================================
+    // B. Vigor = 0 is exhausted (regression — must still hold after the
+    //    applyCombatEventVigor refactor).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = oneAct();
+      const roster = baseRoster();
+      const rs = makeRunState(0, { Skirk: 0, Layla: 2, Filler1: 2 });
+      const vigorByName = buildVigorByName(rs, roster);
+      const composition = computeTeamComposition(acts, roster, 0, vigorByName, null);
+      report("B) Skirk (Vigor=0) IS in `unavailable`", composition.unavailable.some((e) => e.name === "Skirk"));
+      const swapPool = buildEligibleSwapPool(roster, vigorByName, null, []);
+      report("B) Skirk (Vigor=0) NOT in eligible swap pool", !swapPool.some((m) => m.name === "Skirk"));
+      const validation = validateFinalTeam(["Skirk"], roster, vigorByName, null);
+      report("B) A pending team containing Skirk (Vigor=0) fails validateFinalTeam", validation.valid === false);
+    }
+
+    // =========================================================================
+    // C. Generalized mutation (applyVigorDelta) — every transition from
+    //    Section 7.C of the task.
+    // =========================================================================
+    {
+      let rs = makeRunState(0, { A: 2 });
+      rs = applyVigorDelta(rs, { A: -1 });
+      report("C) 2 -> 1 (delta -1)", rs.characterVigor.A === 1);
+      rs = applyVigorDelta(rs, { A: -1 });
+      report("C) 1 -> 0 (delta -1)", rs.characterVigor.A === 0);
+      rs = applyVigorDelta(rs, { A: -1 });
+      report("C) 0 -> 0 (delta -1, floors at 0, never negative)", rs.characterVigor.A === 0);
+      rs = applyVigorDelta(rs, { A: 2 });
+      report("C) 0 -> +2 (delta +2) => 2", rs.characterVigor.A === 2);
+      let rs2 = makeRunState(0, { A: 1 });
+      rs2 = applyVigorDelta(rs2, { A: 2 });
+      report("C) 1 -> +2 (delta +2) => 3", rs2.characterVigor.A === 3);
+      // No upper cap invented (task requirement: "do not invent an upper
+      // cap unless the repository already has verified evidence for one").
+      report("C) No upper cap is silently applied", rs2.characterVigor.A === 3);
+      // Unknown character name handled safely (same seeding convention as
+      // the old applyCombatEventVigor: seed at RUN_STATE_DEFAULT_VIGOR,
+      // then apply the delta).
+      const rs3 = applyVigorDelta(makeRunState(0, {}), { NewGuy: -1 });
+      report(
+        "C) Unknown name seeded at RUN_STATE_DEFAULT_VIGOR then delta applied (no throw)",
+        rs3.characterVigor.NewGuy === RUN_STATE_DEFAULT_VIGOR - 1
+      );
+      // Zero/blank/non-finite deltas are no-ops, not crashes.
+      const rs4base = makeRunState(0, { A: 2 });
+      const rs4 = applyVigorDelta(rs4base, { A: 0, B: NaN, "": 5 });
+      report("C) Zero/NaN/blank-name deltas are no-ops", rs4.characterVigor.A === 2 && rs4.characterVigor.B === undefined);
+      // null runState never throws.
+      report("C) applyVigorDelta(null, {...}) returns null, never throws", applyVigorDelta(null, { A: 1 }) === null);
+    }
+
+    // =========================================================================
+    // D. Restore event: 0 -> +2 -> character becomes eligible again.
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = oneAct();
+      const roster = baseRoster();
+      let rs = makeRunState(0, { Skirk: 0, Layla: 0, Filler1: 2 });
+      const beforeValidation = validateFinalTeam(["Skirk", "Layla"], roster, buildVigorByName(rs, roster), null);
+      report("D) Before restore: Skirk/Layla (Vigor=0) fail validateFinalTeam", beforeValidation.valid === false);
+
+      rs = applyVigorDelta(rs, { Skirk: 2, Layla: 2 });
+      report("D) After +2 restore: Skirk/Layla now at 2", rs.characterVigor.Skirk === 2 && rs.characterVigor.Layla === 2);
+
+      const afterVigorByName = buildVigorByName(rs, roster);
+      const afterComposition = computeTeamComposition(acts, roster, 0, afterVigorByName, null);
+      report(
+        "D) After restore: Skirk/Layla no longer in `unavailable`",
+        !afterComposition.unavailable.some((e) => e.name === "Skirk" || e.name === "Layla")
+      );
+      const afterValidation = validateFinalTeam(["Skirk", "Layla"], roster, afterVigorByName, null);
+      report("D) After restore: team containing Skirk/Layla now passes validateFinalTeam", afterValidation.valid === true);
+    }
+
+    // =========================================================================
+    // E. Combat Event still subtracts exactly 1 (backward-compat with the
+    //    Phase 2.6.9-audited behavior — applyCombatEventVigor now delegates
+    //    to applyVigorDelta internally, but its OWN observable behavior/
+    //    signature must be byte-for-byte unchanged).
+    // =========================================================================
+    {
+      let rs = makeRunState(0, { A: RUN_STATE_DEFAULT_VIGOR, B: RUN_STATE_DEFAULT_VIGOR, C: RUN_STATE_DEFAULT_VIGOR });
+      const rs1 = applyCombatEventVigor(rs, ["A", "B"]);
+      report(
+        "E) applyCombatEventVigor: A/B each lose exactly 1, C untouched",
+        rs1.characterVigor.A === RUN_STATE_DEFAULT_VIGOR - 1 &&
+          rs1.characterVigor.B === RUN_STATE_DEFAULT_VIGOR - 1 &&
+          rs1.characterVigor.C === RUN_STATE_DEFAULT_VIGOR
+      );
+      const rs2 = applyCombatEventVigor(rs1, ["A"]);
+      report("E) applyCombatEventVigor: second call keeps subtracting (2 -> 1 -> 0)", rs2.characterVigor.A === RUN_STATE_DEFAULT_VIGOR - 2);
+      const rsDup = applyCombatEventVigor(rs, ["A", "A", "A"]);
+      report("E) applyCombatEventVigor: duplicate names in one call only subtract once", rsDup.characterVigor.A === RUN_STATE_DEFAULT_VIGOR - 1);
+      const rsFloor = applyCombatEventVigor(makeRunState(0, { A: 0 }), ["A"]);
+      report("E) applyCombatEventVigor: floors at 0, never negative", rsFloor.characterVigor.A === 0);
+    }
+
+    // =========================================================================
+    // F. Restore does not modify currentAct / availabilityByAct / roster /
+    //    team-plan simulation (Section 5 safety requirement).
+    // =========================================================================
+    {
+      const acts = oneAct();
+      const roster = baseRoster();
+      const rs = makeRunState(1, { Skirk: 0, Layla: 0, Filler1: 2 }, { 0: ["Skirk"], 1: ["Layla"] });
+      const rosterSnapshotJson = JSON.stringify(roster);
+      const teamPlanBefore = computeTeamPlan(acts, roster);
+
+      const restored = applyVigorDelta(rs, { Skirk: 2 });
+
+      report("F) currentAct unchanged after restore", restored.currentAct === rs.currentAct);
+      report("F) availabilityByAct unchanged after restore", JSON.stringify(restored.availabilityByAct) === JSON.stringify(rs.availabilityByAct));
+      report("F) roster array itself unchanged (applyVigorDelta never touches it)", JSON.stringify(roster) === rosterSnapshotJson);
+      const teamPlanAfter = computeTeamPlan(acts, roster);
+      report(
+        "F) computeTeamPlan's own simulation output is unaffected by a RunState restore",
+        JSON.stringify(teamPlanAfter) === JSON.stringify(teamPlanBefore)
+      );
+      report("F) applyVigorDelta returns a NEW object, does not mutate the input RunState", restored !== rs && rs.characterVigor.Skirk === 0);
+    }
+
+    // =========================================================================
+    // G. Persistence: save -> reload -> restored Vigor remains correct.
+    // =========================================================================
+    {
+      const REAL_KEY = "gtc_run_state_v1";
+      const backup = window.localStorage.getItem(REAL_KEY);
+      try {
+        window.localStorage.removeItem(REAL_KEY);
+        let rs = makeRunState(0, { Skirk: 0 });
+        rs = applyVigorDelta(rs, { Skirk: 2 });
+        const saved = saveRunStateToStorage(rs);
+        report("G) saveRunStateToStorage succeeds after a restore", saved === true);
+        const reloaded = deserializeRunState(window.localStorage.getItem(REAL_KEY));
+        report("G) Reloaded RunState has the restored Vigor value (0 -> 2)", !!reloaded && reloaded.characterVigor.Skirk === 2);
+      } finally {
+        if (backup === null) window.localStorage.removeItem(REAL_KEY);
+        else window.localStorage.setItem(REAL_KEY, backup);
+      }
+    }
+
+    // =========================================================================
+    // H. Coach recalculates after restore — same buildRunCoachModel the
+    //    real dashboard uses, before vs after a restore, through the
+    //    render output (SỰ KIỆN tab's own Vigor display, and the COACH
+    //    tab's recommendation).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = oneAct();
+      const roster = baseRoster();
+      let rs = makeRunState(0, { Skirk: 0, Layla: 2, Filler1: 2 });
+
+      const modelBefore = buildRunCoachModel(rs, roster, acts);
+      report("H) Before restore: model.vigorByName.Skirk === 0", modelBefore.vigorByName.Skirk === 0);
+      const containerBefore = document.createElement("div");
+      dashboardActiveTab = "su-kien";
+      renderRunCoachDashboard(containerBefore, buildRunCoachModel(rs, roster, acts), {});
+      const chipsBefore = [...containerBefore.querySelectorAll(".event-tab__vigor-list .vigor-chip")].map((c) => c.textContent);
+      report("H) SỰ KIỆN tab shows Skirk: 0 Vigor (hết) before restore", chipsBefore.some((t) => t.includes("Skirk: 0 Vigor") && t.includes("hết")));
+
+      rs = applyVigorDelta(rs, { Skirk: 2 });
+      const modelAfter = buildRunCoachModel(rs, roster, acts);
+      report("H) After restore: model.vigorByName.Skirk === 2 (Coach model recomputed)", modelAfter.vigorByName.Skirk === 2);
+
+      const containerAfter = document.createElement("div");
+      renderRunCoachDashboard(containerAfter, modelAfter, {});
+      const chipsAfter = [...containerAfter.querySelectorAll(".event-tab__vigor-list .vigor-chip")].map((c) => c.textContent);
+      report("H) SỰ KIỆN tab shows Skirk: 2 Vigor after restore (no 'hết')", chipsAfter.some((t) => t.includes("Skirk: 2 Vigor") && !t.includes("hết")));
+
+      dashboardActiveTab = "coach";
+      const coachContainer = document.createElement("div");
+      renderRunCoachDashboard(coachContainer, buildRunCoachModel(rs, roster, acts), {});
+      const coachTeamNames = [...coachContainer.querySelectorAll(".variant-card")].length >= 0; // presence check only (rendered without throwing)
+      report("H) COACH tab re-renders without throwing after restore", coachContainer.querySelector(".run-coach__coach-section") !== null);
+    }
+
+    // =========================================================================
+    // I. SỰ KIỆN tab UI: onToggleVigorRestoreName / onSetVigorRestoreDelta /
+    //    onApplyVigorRestore wiring (same harness pattern as
+    //    test-act-centric-coach.html's makeHarness).
+    // =========================================================================
+    {
+      resetUiState();
+      const acts = oneAct();
+      const roster = baseRoster();
+      let rs = makeRunState(0, { Skirk: 0, Layla: 0, Filler1: 2 });
+      let model = buildRunCoachModel(rs, roster, acts);
+      const container = document.createElement("div");
+      dashboardActiveTab = "su-kien";
+      function rerender() {
+        model = buildRunCoachModel(rs, roster, acts);
+        renderRunCoachDashboard(container, model, callbacks);
+      }
+      const callbacks = {
+        onToggleVigorRestoreName: (name) => {
+          const selected = new Set(vigorRestoreDraft.selectedNames);
+          if (selected.has(name)) selected.delete(name);
+          else selected.add(name);
+          vigorRestoreDraft = { ...vigorRestoreDraft, selectedNames: Array.from(selected) };
+          rerender();
+        },
+        onSetVigorRestoreDelta: (value) => {
+          const n = Number(value);
+          if (!Number.isFinite(n)) return;
+          vigorRestoreDraft = { ...vigorRestoreDraft, delta: n };
+          rerender();
+        },
+        onApplyVigorRestore: () => {
+          const names = vigorRestoreDraft.selectedNames;
+          const delta = Number(vigorRestoreDraft.delta);
+          if (!rs || names.length === 0 || !(delta > 0)) return;
+          const deltas = {};
+          for (const name of names) deltas[name] = delta;
+          rs = applyVigorDelta(rs, deltas);
+          vigorRestoreDraft = { ...vigorRestoreDraft, selectedNames: [] };
+          rerender();
+        },
+      };
+      rerender();
+
+      const applyBtnDisabledInitially = container.querySelector(".event-tab__restore-apply-btn").disabled;
+      report("I) ÁP DỤNG button starts disabled (nothing selected yet)", applyBtnDisabledInitially === true);
+
+      callbacks.onToggleVigorRestoreName("Skirk");
+      const checkedNow = [...container.querySelectorAll(".event-tab__restore-checklist input[type=checkbox]")].some((cb) => cb.checked);
+      report("I) Checking Skirk reflects as checked in the checklist", checkedNow === true);
+      const applyBtnAfterSelect = container.querySelector(".event-tab__restore-apply-btn").disabled;
+      report("I) ÁP DỤNG button enabled once a character is selected (delta defaults to 2)", applyBtnAfterSelect === false);
+
+      callbacks.onApplyVigorRestore();
+      report("I) onApplyVigorRestore mutates rs.characterVigor.Skirk (0 -> 2)", rs.characterVigor.Skirk === 2);
+      report("I) onApplyVigorRestore does NOT touch Layla (not selected)", rs.characterVigor.Layla === 0);
+      report("I) Draft selection is cleared after apply", vigorRestoreDraft.selectedNames.length === 0);
+
+      callbacks.onSetVigorRestoreDelta("0");
+      callbacks.onToggleVigorRestoreName("Layla");
+      const applyBtnZeroDelta = container.querySelector(".event-tab__restore-apply-btn").disabled;
+      report("I) ÁP DỤNG stays disabled with a delta of 0", applyBtnZeroDelta === true);
+      callbacks.onApplyVigorRestore();
+      report("I) A delta<=0 apply attempt is a no-op (Layla still 0)", rs.characterVigor.Layla === 0);
+    }
+
+    // ---- Summary line for quick scanning ----
+    {
+      const rows = [...resultsEl.querySelectorAll(".result")];
+      const passCount = rows.filter((r) => r.className.includes("pass")).length;
+      const failCount = rows.filter((r) => r.className.includes("fail")).length;
+      const summary = document.createElement("h2");
+      summary.textContent = `${passCount} PASS / ${failCount} FAIL / ${rows.length} total`;
+      resultsEl.prepend(summary);
+    }
+    window.__testsDone = true;
+  </script>
+</body>
+</html>

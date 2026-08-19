@@ -1327,6 +1327,166 @@ button {
 }
 
 /* ----------------------------------------------------------------------------
+ * Phase 2.6.8.1: THEATER COACH title, Act tabs (Act context — OUTSIDE the 3
+ * view-mode tabs), the [ COACH ] [ ĐỘI HÌNH ] [ NHÂN VẬT ] dashboard tabs,
+ * and the dedicated NHÂN VẬT Act Availability editor. Same card language as
+ * the rest of .run-coach-dashboard. Replaces the pre-2.6.8.1 inline
+ * "Available Characters" summary+Edit-button block (that view/edit toggle no
+ * longer exists — NHÂN VẬT is now always the editor).
+ * -------------------------------------------------------------------------- */
+.run-coach__title {
+  font-size: 13px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  color: #6b52c9;
+  margin: 0;
+}
+
+.run-coach__act-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.run-coach__act-tab {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #3a3a3c;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 980px;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+.run-coach__act-tab:hover {
+  background: #f5f5f7;
+}
+
+.run-coach__act-tab--current {
+  color: #fff;
+  background: #6b52c9;
+  border-color: #5a43b0;
+  cursor: default;
+}
+
+/* [ COACH ] [ ĐỘI HÌNH ] [ NHÂN VẬT ] — visually distinct from the Act tabs
+ * above (square-ish segmented control vs. pill Act tabs) so the two rows
+ * read as two different kinds of navigation at a glance. */
+.run-coach__dash-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: #f1edfb;
+  border-radius: 12px;
+  width: fit-content;
+}
+
+.run-coach__dash-tab {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #5a43b0;
+  background: transparent;
+  border: none;
+  border-radius: 9px;
+  padding: 6px 16px;
+  cursor: pointer;
+}
+
+.run-coach__dash-tab:hover {
+  background: rgba(107, 82, 201, 0.12);
+}
+
+.run-coach__dash-tab--current {
+  color: #fff;
+  background: #6b52c9;
+  cursor: default;
+}
+
+.run-coach__tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.run-coach__selected-variant-note {
+  font-size: 13px;
+  color: #6e6e73;
+  margin: 0;
+}
+
+.availability-editor__act-label {
+  margin-bottom: 2px;
+}
+
+.availability-editor__count {
+  font-size: 13px;
+  font-weight: 650;
+  color: #3a3a3c;
+  margin: 0 0 10px;
+}
+
+.availability-editor__empty-roster {
+  font-size: 13px;
+  color: #6e6e73;
+  margin: 0 0 10px;
+}
+
+.availability-editor__list {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0 0 14px;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.availability-editor__item {
+  font-size: 13px;
+  color: #1d1d1f;
+}
+
+.availability-editor__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.availability-editor__actions--bottom {
+  margin-top: 4px;
+}
+
+.availability-editor__save-btn {
+  background: #6b52c9;
+  color: #fff;
+  border: 1px solid #5a43b0;
+  font-weight: 700;
+}
+
+.availability-editor__save-btn:hover {
+  background: #5a43b0;
+}
+
+.availability-editor__cancel-btn:disabled {
+  color: #a1a1a6;
+  cursor: not-allowed;
+}
+
+/* Status region's inline retry action (Phase 2.6.8). */
+.status__retry-btn {
+  font-size: 12.5px;
+  font-weight: 650;
+  background: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  padding: 4px 12px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+/* ----------------------------------------------------------------------------
  * Responsive
  * -------------------------------------------------------------------------- */
 @media (max-width: 640px) {

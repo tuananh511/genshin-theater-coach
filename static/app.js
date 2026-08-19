@@ -691,9 +691,18 @@ function computeTeamPlan(acts, roster) {
 
   function buildWarning(info) {
     if (info.team.length === 0) {
+      // Phase 2.6.10 (Audit section B/section 6): reworded from "còn
+      // Vigor"/"đủ Vigor" — this is the season-wide SIMULATION's own
+      // budget (the local `vigor` Map above, reset to 2 every call), not
+      // `runState.characterVigor` (the real, current run's Vigor). The old
+      // wording was the exact source of the "Vigor=1 reported as
+      // exhausted" confusion the Phase 2.6.9 audit traced — a character
+      // can be out of budget HERE while still perfectly usable in the real
+      // Coach. Never say "hết Vigor"/"còn Vigor" standalone in this
+      // function; always qualify it as "trong mô phỏng này".
       return info.startingCastOnly
-        ? "Không nhân vật 'có sẵn từ đầu' nào còn Vigor — Act 1 chỉ chọn được từ Opening/Trial Cast."
-        : "Không còn nhân vật nào đủ Vigor — cần Companion Event để bổ sung.";
+        ? "Không nhân vật 'có sẵn từ đầu' nào còn ngân sách trong mô phỏng — Act 1 chỉ chọn được từ Opening/Trial Cast."
+        : "Không còn ngân sách Vigor trong mô phỏng này — cần Companion Event để bổ sung.";
     }
     const hasReserveMember = info.team.some((m) => m.reserve);
     if (info.isBoss && anyReserveFlag && !hasReserveMember) {
@@ -734,7 +743,9 @@ function roomStatusText(room) {
   if (room.reason === "none-in-roster") return "⚠ chưa có nhân vật hệ này trong roster — cần Companion Event";
   if (room.reason === "spent-elsewhere" && room.spentOn && room.spentOn.length > 0)
     return `⚠ đã ưu tiên nhân vật hệ này cho: ${room.spentOn.join(", ")} — đổi thủ công nếu muốn ưu tiên phòng này hơn`;
-  return "⚠ đội hình gợi ý CHƯA có nhân vật hợp (đã hết Vigor)";
+  // Phase 2.6.10: same "trong mô phỏng này" qualifier as buildWarning above
+  // — this is the simulated per-Act budget, not the real run's Vigor.
+  return "⚠ đội hình gợi ý CHƯA có nhân vật hợp (đã hết ngân sách trong mô phỏng này)";
 }
 
 function renderTeamPlan(container, plan, roster) {
@@ -747,6 +758,19 @@ function renderTeamPlan(container, plan, roster) {
     container.appendChild(empty);
     return;
   }
+
+  // Phase 2.6.10 (Audit section B/section 6): explicit, always-visible
+  // status line — this whole panel runs computeTeamPlan's OWN season-wide
+  // simulation (a local Vigor budget reset to 2 every call), never
+  // `runState.characterVigor`. Placed FIRST, above every other note, so it
+  // can't be missed/scrolled past before the per-Act "hết ngân sách"
+  // warnings below it.
+  const simNote = document.createElement("p");
+  simNote.className = "team-plan__tip team-plan__sim-note";
+  simNote.textContent =
+    "Đây là mô phỏng lên kế hoạch cho CẢ MÙA (season-wide planning simulation) — KHÔNG phải Vigor " +
+    "thật của run hiện tại. Vigor thật (đang dùng cho Coach) nằm ở tab SỰ KIỆN / phần RunState phía trên.";
+  container.appendChild(simNote);
 
   const tip = document.createElement("p");
   tip.className = "team-plan__tip";
@@ -858,7 +882,9 @@ function renderTeamPlan(container, plan, roster) {
   vigorSummary.className = "team-plan__vigor-summary";
   const vigorTitle = document.createElement("p");
   vigorTitle.className = "team-plan__vigor-title";
-  vigorTitle.textContent = "Vigor còn lại cuối mùa:";
+  // Phase 2.6.10: "ngân sách mô phỏng" instead of a bare "Vigor" — same
+  // qualifier as buildWarning/roomStatusText above, same reason.
+  vigorTitle.textContent = "Ngân sách Vigor còn lại trong mô phỏng cuối mùa (không phải Vigor thật của run hiện tại):";
   vigorSummary.appendChild(vigorTitle);
   for (const v of plan.vigorLeft) {
     const chip = document.createElement("span");
@@ -2152,8 +2178,54 @@ function renderCoachRecommendation(container, composition, roster) {
  *   - `completing`: guards against a double Complete-Act submission
  *     (Section 8 item 6 / Test 18) firing two Vigor deductions from two
  *     fast clicks before the first render-cycle disables the button.
+ *   - `draftAvailabilityNames`: string[] | null. Phase 2.6.8.1 (tab
+ *     refactor): the NHÂN VẬT tab's in-progress, unsaved selection. `null`
+ *     means "no pending edits — show the real, currently-persisted
+ *     effective set" (buildRunCoachModel falls back to
+ *     `availability.effectiveNames` for display in that case); an array is
+ *     whatever the user has toggled/select-all/clear-all'd since the last
+ *     Xóa/Lưu, still unsaved. Only LƯU (Save) ever writes this into
+ *     `availabilityByAct` (via setActAvailability); HỦY (Cancel) just resets
+ *     this back to `null`, so cancelling can never modify persisted
+ *     availability. Deliberately survives switching between the COACH/ĐỘI
+ *     HÌNH/NHÂN VẬT tabs (only an Act change or an explicit Cancel clears
+ *     it) — there's no separate "open editor" step anymore now that NHÂN
+ *     VẬT is its own dedicated tab.
  */
-let runCoachUiState = { actIndex: null, selectedVariantKey: null, teamOverride: null, completing: false };
+let runCoachUiState = {
+  actIndex: null,
+  selectedVariantKey: null,
+  teamOverride: null,
+  completing: false,
+  draftAvailabilityNames: null,
+};
+
+/**
+ * Phase 2.6.8.1: which of the 3 dashboard tabs (COACH / ĐỘI HÌNH / NHÂN VẬT)
+ * is currently showing. Deliberately a SEPARATE module-level variable from
+ * `runCoachUiState`, not a field on it: switching tabs must never reset
+ * `runCoachUiState` (current Act / selected Variant / team override /
+ * availability draft — see the phase 2.6.8.1 refinement's explicit
+ * requirement), and must never itself be reset by an Act change either —
+ * it's purely a "which panel is visible" view mode, orthogonal to which Act
+ * or RunState is being viewed. `"coach"` is the required default tab.
+ */
+let dashboardActiveTab = "coach";
+
+/**
+ * Phase 2.6.10: draft state for the SỰ KIỆN tab's Vigor Restore Event form
+ * — which roster members are currently checked, and what Vigor delta to
+ * apply. Purely UI-only (never persisted, never touches RunState) until the
+ * user presses ÁP DỤNG (see onApplyVigorRestore in refreshRosterUi).
+ * Deliberately a SEPARATE module-level variable, same reasoning as
+ * `dashboardActiveTab`: it must survive normal re-renders and must NOT be
+ * reset by resetRunCoachUiStateIfActChanged (an Act change shouldn't throw
+ * away a half-filled restore form), and keeping it separate means the
+ * existing `runCoachUiState` shape — and every test that resets it via a
+ * literal `{actIndex, selectedVariantKey, teamOverride, completing,
+ * draftAvailabilityNames}` object — stays byte-for-byte unchanged.
+ */
+let vigorRestoreDraft = { selectedNames: [], delta: 2 };
 
 /**
  * Reset the module-level UI state when the current Act changes — a fresh
@@ -2165,11 +2237,70 @@ let runCoachUiState = { actIndex: null, selectedVariantKey: null, teamOverride: 
  * Complete Act itself causes, by advancing currentAct) clears it, so
  * Complete Act's own "clear pending override" requirement falls out of this
  * same check without a second, separate reset path.
+ * Phase 2.6.8: also drops any in-progress, unsaved availability draft — a
+ * draft left over across an Act change would otherwise let a later Save
+ * write the WRONG Act's draft into availabilityByAct. Does NOT touch
+ * `dashboardActiveTab` — an Act change should not yank the user out of
+ * whichever tab they're looking at.
  */
 function resetRunCoachUiStateIfActChanged(currentActIndex) {
   if (runCoachUiState.actIndex !== currentActIndex) {
-    runCoachUiState = { actIndex: currentActIndex, selectedVariantKey: null, teamOverride: null, completing: false };
+    runCoachUiState = {
+      actIndex: currentActIndex,
+      selectedVariantKey: null,
+      teamOverride: null,
+      completing: false,
+      draftAvailabilityNames: null,
+    };
   }
+}
+
+/**
+ * Phase 2.6.8 (Section 4/5): resolve the CURRENT ACT's available-characters
+ * display state from `resolveActAvailableNames` (the Phase 2.6.7 adapter) —
+ * this is the single source of truth both the Coach (via computeVariantCoach)
+ * and this UI read, so what the player sees here always matches what the
+ * Coach actually used.
+ *   - `configured`: false when Act has no `availabilityByAct` entry at all
+ *     (Section 5.A: "All roster available"); true when it does, INCLUDING an
+ *     explicit empty array (Section 5.B: "No characters selected" — a real,
+ *     deliberate state, never silently treated the same as unconfigured).
+ *   - `effectiveNames`: the roster names actually available right now, in
+ *     roster order — the whole roster when unconfigured, otherwise exactly
+ *     the configured set (intersected with the current roster, so a name
+ *     removed from the roster since being marked available doesn't linger).
+ *   - `rosterNames`: every named permanent-roster member, in roster order —
+ *     what the editor lists as selectable options.
+ * Pure: reads only, never mutates RunState/roster.
+ */
+function buildActAvailabilityModel(runState, currentActIndex, roster) {
+  const rosterNames = (roster || []).filter((m) => m && typeof m.name === "string" && m.name).map((m) => m.name);
+  const resolved = resolveActAvailableNames(runState, currentActIndex); // null | Set<string>
+  const configured = resolved !== null;
+  const effectiveNames = configured ? rosterNames.filter((name) => resolved.has(name)) : rosterNames.slice();
+  return { configured, effectiveNames, rosterNames };
+}
+
+/**
+ * Phase 2.6.8 (Section 4): write the user's explicit availability
+ * declaration for one Act — "these are the characters I am willing/able to
+ * use for this Act" — into `availabilityByAct[actIndex]`. Pure: returns a
+ * NEW RunState (or the original, on an invalid `actIndex`), never mutates
+ * `runState`, same convention as setCurrentAct/applyCombatEventVigor. Always
+ * writes a real array (never omits the key) — even an empty selection is
+ * saved as an explicit `[]`, which is precisely what makes it a CONFIGURED
+ * (if empty) Act rather than an unconfigured one (Section 5's A vs B
+ * distinction; see resolveActAvailableNames). Does not touch any other
+ * Act's entry, and does not touch `availableCharacters` (the legacy Act-0
+ * field) at all — Phase 2.6.7's adapter already treats `availabilityByAct`
+ * as authoritative once it exists.
+ */
+function setActAvailability(runState, actIndex, names) {
+  if (!runState || !Number.isInteger(actIndex) || actIndex < 0) return runState;
+  const list = Array.isArray(names) ? names.filter((n) => typeof n === "string" && n) : [];
+  const availabilityByAct = { ...(runState.availabilityByAct || {}) };
+  availabilityByAct[String(actIndex)] = [...list];
+  return { ...runState, availabilityByAct };
 }
 
 /** Identity match for a variant candidate against a stored key — the same
@@ -2281,8 +2412,18 @@ function buildRunCoachModel(runState, roster, acts) {
   const pendingTeamNames = computePendingTeamNames(selectedCandidate, runCoachUiState.teamOverride);
 
   const vigorByName = runState ? buildVigorByName(runState, roster) : null;
-  const availableNames =
-    runState && Array.isArray(runState.availableCharacters) ? new Set(runState.availableCharacters) : null;
+  // Phase 2.6.8 fix: this used to read the legacy, Act-0-only
+  // `runState.availableCharacters` flat field directly, so team swap /
+  // final-team validation silently ignored per-Act availability for every
+  // Act other than Act 0. Now uses the SAME Phase 2.6.7 adapter
+  // computeVariantCoach itself uses (`resolveActAvailableNames`), so the
+  // swap pool and Complete Act validation always agree with whichever Act
+  // is actually current, not just Act 0 — this is what makes "Characters
+  // unavailable for current Act cannot be selected for team" (Section 3.5)
+  // hold for every Act, and what keeps this UI's own availability rules
+  // string aligned with the Coach's team-building rules.
+  const availableNames = resolveActAvailableNames(runState, currentActIndex);
+  const availability = buildActAvailabilityModel(runState, currentActIndex, roster);
   const rosterByName = new Map((roster || []).map((m) => [m.name, m]));
 
   const pendingTeamEntries = pendingTeamNames.map((name) => {
@@ -2340,6 +2481,34 @@ function buildRunCoachModel(runState, roster, acts) {
     vigorCost,
     runCompleted,
     completing: runCoachUiState.completing,
+    // Phase 2.6.8: Available-Characters data for the current Act — see
+    // buildActAvailabilityModel/setActAvailability above (untouched this
+    // refinement).
+    availability,
+    // Phase 2.6.8.1: what the NHÂN VẬT tab should show as checked right now
+    // — the in-progress draft if the user has started editing, otherwise the
+    // real persisted effective set. Never mutates `availability` itself, so
+    // "what's actually saved" and "what's currently displayed/being edited"
+    // stay clearly distinct for every caller of this model.
+    availabilityDraftNames: Array.isArray(runCoachUiState.draftAvailabilityNames)
+      ? runCoachUiState.draftAvailabilityNames.slice()
+      : availability.effectiveNames.slice(),
+    hasUnsavedAvailabilityDraft: Array.isArray(runCoachUiState.draftAvailabilityNames),
+    // Phase 2.6.8.1: which of the 4 tabs is active — see dashboardActiveTab.
+    activeTab: dashboardActiveTab,
+    // Phase 2.6.10: real, current Vigor per roster member (the SAME map
+    // already used above to build `pendingTeamEntries`/`validation` —
+    // reused, not recomputed) — the SỰ KIỆN tab's "Current Vigor" display
+    // and Vigor Restore Event form both read this, never
+    // computeTeamPlan's separate simulated budget (Audit section B).
+    vigorByName: vigorByName || {},
+    // Phase 2.6.10: the SỰ KIỆN tab's in-progress, unsaved Vigor Restore
+    // Event draft — cloned so the tab's render never holds a live reference
+    // to the mutable module-level `vigorRestoreDraft`.
+    vigorRestoreDraft: {
+      selectedNames: vigorRestoreDraft.selectedNames.slice(),
+      delta: vigorRestoreDraft.delta,
+    },
   };
 }
 
@@ -2519,55 +2688,86 @@ function buildPendingTeamRow(entry, onSwap) {
 }
 
 /**
- * Render the full Phase 2.6.4 Run Coach dashboard from a buildRunCoachModel
- * result. `callbacks`:
- *   - onSelectVariant(key)      — user picked a specific alternative.
- *   - onResetOverrides()        — "back to Coach recommendation" (clears
- *                                  both selectedVariantKey and teamOverride).
- *   - onSwap(oldName, newName)  — user swapped a pending-team slot.
- *   - onCompleteAct(teamNames)  — user confirmed Complete Act.
- * Pure w.r.t. globals other than `document` (same convention as
- * renderCoachRecommendation/renderRunStatePanel) — testable from a plain
- * model fixture.
+ * Phase 2.6.8.1: the [ COACH ] [ ĐỘI HÌNH ] [ NHÂN VẬT ] view-mode tabs —
+ * distinct from the Act tabs above. These never touch RunState/Act
+ * selection; `onSwitchTab(tabId)` only changes `dashboardActiveTab`
+ * (Section "IMPORTANT UX": switching tabs must not reset current Act,
+ * selected Variant, team override, or the availability draft).
  */
-function renderRunCoachDashboard(container, model, callbacks) {
-  container.innerHTML = "";
-  callbacks = callbacks || {};
+const DASHBOARD_TABS = [
+  { id: "coach", label: "COACH" },
+  { id: "doi-hinh", label: "ĐỘI HÌNH" },
+  { id: "nhan-vat", label: "NHÂN VẬT" },
+  // Phase 2.6.10: minimal 4th tab — current Vigor + Vigor Restore Event
+  // form (Audit section J's proposed "SỰ KIỆN / TRẠNG THÁI" tab, brought
+  // forward early ONLY for this one feature; Combat Event stays in the
+  // legacy run-state-panel for now — full consolidation is Phase 2.6.11+,
+  // out of scope here).
+  { id: "su-kien", label: "SỰ KIỆN" },
+];
 
-  if (!model || !model.currentActName) {
-    const empty = document.createElement("p");
-    empty.className = "run-coach__empty";
-    empty.textContent = "Chưa có Act nào để Coach gợi ý biến thể.";
-    container.appendChild(empty);
-    return;
+function buildDashboardTabsEl(model, onSwitchTab) {
+  const nav = document.createElement("nav");
+  nav.className = "run-coach__dash-tabs";
+  nav.setAttribute("aria-label", "Chọn chế độ xem");
+  for (const tab of DASHBOARD_TABS) {
+    const isCurrent = tab.id === model.activeTab;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "run-coach__dash-tab" + (isCurrent ? " run-coach__dash-tab--current" : "");
+    btn.textContent = tab.label;
+    btn.setAttribute("aria-current", isCurrent ? "true" : "false");
+    if (!isCurrent && typeof onSwitchTab === "function") {
+      btn.addEventListener("click", () => onSwitchTab(tab.id));
+    }
+    nav.appendChild(btn);
   }
+  return nav;
+}
 
-  // --- 1. CURRENT RUN ---
-  const header = document.createElement("div");
-  header.className = "run-coach__header";
-  const actTitle = document.createElement("h2");
-  actTitle.className = "run-coach__act-title";
-  actTitle.textContent = model.isBossAct ? `${model.currentActName} (Boss)` : model.currentActName;
-  header.appendChild(actTitle);
-  const progress = document.createElement("span");
-  progress.className = "run-coach__progress";
-  progress.textContent = `Act ${model.currentActIndex + 1}/${model.plannableActs.length}`;
-  header.appendChild(progress);
-  container.appendChild(header);
+/**
+ * Phase 2.6.8 (Section 3): Act navigation — one tab per plannable Act, the
+ * current one visually marked. Fires `onActChange(idx)` on click; a click on
+ * the ALREADY-current tab is a no-op (no event fired, mirrors buttons
+ * elsewhere in this file that disable/skip a no-op action rather than
+ * round-tripping through a callback for nothing). This is purely a
+ * navigation control — it does not itself resolve availability or recompute
+ * the Coach; that happens the normal way, through refreshRosterUi() after
+ * `onActChange` changes `runState.currentAct` (Section 3: "Changing the Act
+ * in the UI must change the availability context passed to the Coach").
+ */
+function buildActTabsEl(model, onActChange) {
+  const nav = document.createElement("nav");
+  nav.className = "run-coach__act-tabs";
+  nav.setAttribute("aria-label", "Chọn Act");
+  (model.plannableActs || []).forEach((act, idx) => {
+    const isCurrent = idx === model.currentActIndex;
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.className = "run-coach__act-tab" + (isCurrent ? " run-coach__act-tab--current" : "");
+    tab.textContent = act.isBoss ? `${act.actName} ★` : act.actName;
+    tab.setAttribute("aria-current", isCurrent ? "true" : "false");
+    if (!isCurrent && typeof onActChange === "function") {
+      tab.addEventListener("click", () => onActChange(idx));
+    }
+    nav.appendChild(tab);
+  });
+  return nav;
+}
 
-  // Phase 2.6.4 Fix, Section 2: a completed run stays visibly, permanently
-  // completed — this banner (and the disabled Complete Act button further
-  // down) is driven ONLY by `model.runCompleted`, which itself comes
-  // straight from the persisted RunState, so it survives a reload and
-  // never resets just because the page re-rendered.
-  if (model.runCompleted) {
-    const completedBanner = document.createElement("p");
-    completedBanner.className = "run-coach__completed-banner";
-    completedBanner.textContent = "Run đã hoàn tất. Bắt đầu Run mới để tiếp tục.";
-    container.appendChild(completedBanner);
-  }
+/**
+ * Phase 2.6.8.1 (TAB 1 — COACH, default tab): recommended Variant,
+ * confidence, reason, recommended team, alternative Variants, and the
+ * select/use-a-Variant action. Deliberately does NOT render the
+ * Available-Characters editor (that's TAB 3 / NHÂN VẬT's job now) and does
+ * NOT render the pending-team swap list (TAB 2 / ĐỘI HÌNH's job) — this tab
+ * is Coach-recommendation-only, so a long page doesn't force all three
+ * concerns into view at once.
+ */
+function buildCoachTabEl(model, callbacks) {
+  const tab = document.createElement("div");
+  tab.className = "run-coach__tab-panel run-coach__tab-panel--coach";
 
-  // --- 2. COACH RECOMMENDATION ---
   const coachSection = document.createElement("section");
   coachSection.className = "run-coach__coach-section";
   const coachTitle = document.createElement("h3");
@@ -2590,9 +2790,9 @@ function renderRunCoachDashboard(container, model, callbacks) {
     noRec.textContent = model.variantCoach.explanation;
     coachSection.appendChild(noRec);
   }
-  container.appendChild(coachSection);
+  tab.appendChild(coachSection);
 
-  // --- 3. VARIANT OPTIONS (alternatives) ---
+  // Alternatives.
   const alternatives = model.variantCoach.candidates.filter(
     (c) => !(model.variantCoach.recommendedVariant && variantKeyMatches(c, {
       battleName: model.variantCoach.recommendedVariant.battleName,
@@ -2617,17 +2817,15 @@ function renderRunCoachDashboard(container, model, callbacks) {
       altList.appendChild(buildVariantCandidateCard(candidate, !!isSelected, false, callbacks.onSelectVariant));
     }
     altSection.appendChild(altList);
-    container.appendChild(altSection);
+    tab.appendChild(altSection);
   }
 
-  if (model.isVariantOverridden || model.isTeamOverridden) {
+  if (model.isVariantOverridden) {
     const overrideRow = document.createElement("div");
     overrideRow.className = "run-coach__override-row";
     const overrideNote = document.createElement("span");
     overrideNote.className = "run-coach__override-note";
-    overrideNote.textContent = model.isVariantOverridden
-      ? "Đã chọn biến thể thủ công (khác gợi ý của Coach)."
-      : "Đội hình đã được chỉnh sửa thủ công (khác gợi ý của Coach).";
+    overrideNote.textContent = "Đã chọn biến thể thủ công (khác gợi ý của Coach).";
     overrideRow.appendChild(overrideNote);
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
@@ -2637,15 +2835,39 @@ function renderRunCoachDashboard(container, model, callbacks) {
       resetBtn.addEventListener("click", callbacks.onResetOverrides);
     }
     overrideRow.appendChild(resetBtn);
-    container.appendChild(overrideRow);
+    tab.appendChild(overrideRow);
   }
 
-  // --- 4/5/6. SELECTED / PENDING TEAM (+ swap) ---
+  return tab;
+}
+
+/**
+ * Phase 2.6.8.1 (TAB 2 — ĐỘI HÌNH): the selected Variant's pending team,
+ * Swap Character, a clear "manually modified" indicator, and the Next-Act
+ * completion action (it operates on exactly the team shown here, so it
+ * lives with it rather than in a separate always-visible section). Does NOT
+ * render the Available-Characters editor.
+ */
+function buildTeamTabEl(model, callbacks) {
+  const tab = document.createElement("div");
+  tab.className = "run-coach__tab-panel run-coach__tab-panel--doi-hinh";
+
+  if (model.selectedCandidate) {
+    const variantNote = document.createElement("p");
+    variantNote.className = "run-coach__selected-variant-note";
+    variantNote.textContent = `Biến thể đang dùng: Variant ${model.selectedCandidate.variantIndex}${
+      model.selectedCandidate.advantage ? ` (${model.selectedCandidate.advantage})` : ""
+    }`;
+    tab.appendChild(variantNote);
+  }
+
   const teamSection = document.createElement("section");
   teamSection.className = "run-coach__team-section";
   const teamTitle = document.createElement("h3");
   teamTitle.className = "run-coach__section-title";
-  teamTitle.textContent = "Pending Team";
+  // Section "TEAM SWAP": "Clearly indicate when the team has been manually
+  // modified" — e.g. CURRENT TEAM -> CURRENT TEAM — MODIFIED.
+  teamTitle.textContent = model.isTeamOverridden ? "CURRENT TEAM — ĐÃ CHỈNH SỬA" : "CURRENT TEAM";
   teamSection.appendChild(teamTitle);
 
   if (model.pendingTeamEntries.length === 0) {
@@ -2661,9 +2883,27 @@ function renderRunCoachDashboard(container, model, callbacks) {
     }
     teamSection.appendChild(teamList);
   }
-  container.appendChild(teamSection);
+  tab.appendChild(teamSection);
 
-  // --- 8. COMPLETE ACT ---
+  if (model.isTeamOverridden) {
+    const overrideRow = document.createElement("div");
+    overrideRow.className = "run-coach__override-row";
+    const overrideNote = document.createElement("span");
+    overrideNote.className = "run-coach__override-note";
+    overrideNote.textContent = "Đội hình đã được chỉnh sửa thủ công (khác gợi ý của Coach).";
+    overrideRow.appendChild(overrideNote);
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "btn run-coach__reset-btn";
+    resetBtn.textContent = "Đặt lại về gợi ý của Coach";
+    if (typeof callbacks.onResetOverrides === "function") {
+      resetBtn.addEventListener("click", callbacks.onResetOverrides);
+    }
+    overrideRow.appendChild(resetBtn);
+    tab.appendChild(overrideRow);
+  }
+
+  // --- COMPLETE ACT / NEXT ACT ---
   const completeSection = document.createElement("section");
   completeSection.className = "run-coach__complete-section";
   const completeTitle = document.createElement("h3");
@@ -2683,16 +2923,353 @@ function renderRunCoachDashboard(container, model, callbacks) {
     completeSection.appendChild(invalidNote);
   }
 
+  // Phase 2.6.8 (ACT COMPLETION / NEXT ACT): replace the old "Complete Act"
+  // mental model with a simple navigation-style label. Still the exact same
+  // underlying action (onCompleteAct -> completeAct(), unchanged this
+  // phase) — only the label changes.
+  const nextActEntry = model.plannableActs[model.currentActIndex + 1] || null;
   const completeBtn = document.createElement("button");
   completeBtn.type = "button";
   completeBtn.className = "btn run-coach__complete-btn";
-  completeBtn.textContent = "COMPLETE ACT";
+  completeBtn.textContent = nextActEntry
+    ? `ACT ĐÃ ĐÁNH XONG → ${nextActEntry.actName}`
+    : "ACT ĐÃ ĐÁNH XONG (Act cuối)";
   completeBtn.disabled = !model.validation.valid || model.completing || model.runCompleted;
   if (typeof callbacks.onCompleteAct === "function") {
     completeBtn.addEventListener("click", () => callbacks.onCompleteAct(model.pendingTeamNames.slice()));
   }
   completeSection.appendChild(completeBtn);
-  container.appendChild(completeSection);
+  tab.appendChild(completeSection);
+
+  return tab;
+}
+
+/**
+ * Phase 2.6.8.1 (TAB 3 — NHÂN VẬT): the dedicated Act Availability editor —
+ * "ACT X / Selected: N / Total / [CHỌN TẤT CẢ] [XÓA TẤT CẢ] / checkbox list
+ * / [HỦY] [LƯU]". No separate view-mode summary + Edit button anymore (that
+ * was the pre-tab-refactor Phase 2.6.8 design) — this tab IS the editor.
+ *
+ * Only ever lists `model.availability.rosterNames` — the CURRENT permanent
+ * roster — so a stale saved name that no longer exists in the roster (e.g.
+ * after a season/roster change) simply never appears as a row: it can't be
+ * checked, unchecked, crash the render, or get a fabricated replacement row.
+ * `model.availabilityDraftNames` (see buildRunCoachModel) already excludes
+ * such stale names for the same reason (`buildActAvailabilityModel` filters
+ * through `rosterNames`), so a checkbox's checked state always reflects a
+ * name that's actually a valid, current roster member.
+ */
+function buildAvailabilityTabEl(model, callbacks) {
+  const tab = document.createElement("div");
+  tab.className = "run-coach__tab-panel run-coach__tab-panel--nhan-vat";
+
+  const actLabel = document.createElement("h3");
+  actLabel.className = "run-coach__section-title availability-editor__act-label";
+  actLabel.textContent = model.isBossAct ? `ACT: ${model.currentActName} (Boss)` : `ACT: ${model.currentActName}`;
+  tab.appendChild(actLabel);
+
+  const draft = new Set(model.availabilityDraftNames);
+  const total = model.availability.rosterNames.length;
+
+  const countLine = document.createElement("p");
+  countLine.className = "availability-editor__count";
+  countLine.textContent = `Đã chọn: ${draft.size} / ${total}`;
+  tab.appendChild(countLine);
+
+  const editor = document.createElement("div");
+  editor.className = "availability-editor";
+
+  const actions = document.createElement("div");
+  actions.className = "availability-editor__actions";
+
+  const selectAllBtn = document.createElement("button");
+  selectAllBtn.type = "button";
+  selectAllBtn.className = "btn availability-editor__select-all-btn";
+  selectAllBtn.textContent = "CHỌN TẤT CẢ";
+  if (typeof callbacks.onSelectAllAvailability === "function") {
+    selectAllBtn.addEventListener("click", callbacks.onSelectAllAvailability);
+  }
+  actions.appendChild(selectAllBtn);
+
+  const clearAllBtn = document.createElement("button");
+  clearAllBtn.type = "button";
+  clearAllBtn.className = "btn availability-editor__clear-all-btn";
+  clearAllBtn.textContent = "XÓA TẤT CẢ";
+  if (typeof callbacks.onClearAllAvailability === "function") {
+    clearAllBtn.addEventListener("click", callbacks.onClearAllAvailability);
+  }
+  actions.appendChild(clearAllBtn);
+  editor.appendChild(actions);
+
+  if (total === 0) {
+    const emptyRoster = document.createElement("p");
+    emptyRoster.className = "availability-editor__empty-roster";
+    emptyRoster.textContent = "Chưa có nhân vật nào trong đội hình vĩnh viễn.";
+    editor.appendChild(emptyRoster);
+  } else {
+    const list = document.createElement("ul");
+    list.className = "availability-editor__list";
+    for (const name of model.availability.rosterNames) {
+      const li = document.createElement("li");
+      li.className = "availability-editor__item";
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = draft.has(name);
+      checkbox.addEventListener("change", () => {
+        if (typeof callbacks.onToggleAvailabilityName === "function") callbacks.onToggleAvailabilityName(name);
+      });
+      label.appendChild(checkbox);
+      label.appendChild(document.createTextNode(` ${name}`));
+      li.appendChild(label);
+      list.appendChild(li);
+    }
+    editor.appendChild(list);
+  }
+
+  const bottomActions = document.createElement("div");
+  bottomActions.className = "availability-editor__actions availability-editor__actions--bottom";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn availability-editor__cancel-btn";
+  cancelBtn.textContent = "HỦY";
+  if (typeof callbacks.onCancelAvailability === "function") {
+    cancelBtn.addEventListener("click", callbacks.onCancelAvailability);
+  }
+  bottomActions.appendChild(cancelBtn);
+
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "btn availability-editor__save-btn";
+  saveBtn.textContent = "LƯU";
+  if (typeof callbacks.onSaveAvailability === "function") {
+    saveBtn.addEventListener("click", callbacks.onSaveAvailability);
+  }
+  bottomActions.appendChild(saveBtn);
+
+  editor.appendChild(bottomActions);
+  tab.appendChild(editor);
+
+  return tab;
+}
+
+/**
+ * Phase 2.6.10 (TAB 4 — SỰ KIỆN, minimal): current real Vigor per roster
+ * member (from `model.vigorByName` — `runState.characterVigor`, NEVER
+ * computeTeamPlan's simulated budget — Audit section B) + the Vigor
+ * Restore Event form for an event that has ALREADY happened this run
+ * (Companion Event / Wondrous Boon / etc. that adds Vigor back).
+ *
+ * Deliberately minimal (Section 4 of the task): does NOT duplicate the
+ * existing Combat Event button (still in the legacy run-state-panel this
+ * phase) — only adds a short note pointing to it, so the two event types
+ * are clearly distinguished without rebuilding either flow. No event
+ * history/list is rendered — only the resulting current Vigor (Section 3:
+ * "We only need the resulting current state").
+ */
+function buildEventTabEl(model, callbacks) {
+  const tab = document.createElement("div");
+  tab.className = "run-coach__tab-panel run-coach__tab-panel--su-kien";
+
+  const title = document.createElement("h3");
+  title.className = "run-coach__section-title";
+  title.textContent = "SỰ KIỆN / TRẠNG THÁI";
+  tab.appendChild(title);
+
+  // --- Current (real) Vigor ---
+  const vigorSection = document.createElement("section");
+  vigorSection.className = "event-tab__vigor-section";
+  const vigorTitle = document.createElement("h4");
+  vigorTitle.className = "run-coach__section-title";
+  vigorTitle.textContent = "Vigor hiện tại (thật, của run đang chạy)";
+  vigorSection.appendChild(vigorTitle);
+
+  const names = Object.keys(model.vigorByName).sort((a, b) => a.localeCompare(b));
+  if (names.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "event-tab__vigor-empty";
+    empty.textContent = "Chưa có RunState/nhân vật nào để hiển thị Vigor.";
+    vigorSection.appendChild(empty);
+  } else {
+    const vigorList = document.createElement("div");
+    vigorList.className = "event-tab__vigor-list";
+    for (const name of names) {
+      const left = model.vigorByName[name];
+      const chip = document.createElement("span");
+      chip.className = "vigor-chip" + (left <= 0 ? " vigor-chip--empty" : "");
+      chip.textContent = `${name}: ${left} Vigor${left <= 0 ? " (hết)" : ""}`;
+      vigorList.appendChild(chip);
+    }
+    vigorSection.appendChild(vigorList);
+  }
+  tab.appendChild(vigorSection);
+
+  // --- Combat Event pointer (does NOT duplicate the button itself). ---
+  const combatNote = document.createElement("p");
+  combatNote.className = "event-tab__combat-note";
+  combatNote.textContent =
+    "Combat Event (trừ 1 Vigor/nhân vật fielded): dùng nút \"Ghi nhận Combat Event\" ở phần RunState phía trên.";
+  tab.appendChild(combatNote);
+
+  // --- Vigor Restore Event (new this phase) ---
+  const restoreSection = document.createElement("section");
+  restoreSection.className = "event-tab__restore-section";
+  const restoreTitle = document.createElement("h4");
+  restoreTitle.className = "run-coach__section-title";
+  restoreTitle.textContent = "Vigor Restore Event (cộng Vigor cho sự kiện ĐÃ xảy ra trong run)";
+  restoreSection.appendChild(restoreTitle);
+
+  const restoreHint = document.createElement("p");
+  restoreHint.className = "event-tab__restore-hint";
+  restoreHint.textContent =
+    "Chọn nhân vật vừa nhận Vigor (vd. Companion Event/Wondrous Boon đã xảy ra), nhập số Vigor cộng thêm, rồi bấm ÁP DỤNG.";
+  restoreSection.appendChild(restoreHint);
+
+  if (names.length === 0) {
+    const noRoster = document.createElement("p");
+    noRoster.className = "event-tab__restore-empty";
+    noRoster.textContent = "Chưa có nhân vật nào trong đội hình vĩnh viễn.";
+    restoreSection.appendChild(noRoster);
+  } else {
+    const selected = new Set(model.vigorRestoreDraft.selectedNames);
+    const checklist = document.createElement("ul");
+    checklist.className = "event-tab__restore-checklist";
+    for (const name of names) {
+      const li = document.createElement("li");
+      li.className = "event-tab__restore-item";
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = selected.has(name);
+      checkbox.addEventListener("change", () => {
+        if (typeof callbacks.onToggleVigorRestoreName === "function") callbacks.onToggleVigorRestoreName(name);
+      });
+      label.appendChild(checkbox);
+      label.appendChild(document.createTextNode(` ${name} (hiện ${model.vigorByName[name]} Vigor)`));
+      li.appendChild(label);
+      checklist.appendChild(li);
+    }
+    restoreSection.appendChild(checklist);
+
+    const deltaRow = document.createElement("div");
+    deltaRow.className = "event-tab__restore-delta-row";
+    const deltaLabel = document.createElement("label");
+    deltaLabel.textContent = "Delta: +";
+    const deltaInput = document.createElement("input");
+    deltaInput.type = "number";
+    deltaInput.min = "1";
+    deltaInput.step = "1";
+    deltaInput.className = "event-tab__restore-delta-input";
+    deltaInput.value = String(model.vigorRestoreDraft.delta);
+    deltaInput.addEventListener("change", (e) => {
+      if (typeof callbacks.onSetVigorRestoreDelta === "function") {
+        callbacks.onSetVigorRestoreDelta(Number(e.target.value));
+      }
+    });
+    deltaLabel.appendChild(deltaInput);
+    deltaRow.appendChild(deltaLabel);
+    restoreSection.appendChild(deltaRow);
+
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "btn event-tab__restore-apply-btn";
+    applyBtn.textContent = "ÁP DỤNG";
+    applyBtn.disabled = selected.size === 0 || !(Number(model.vigorRestoreDraft.delta) > 0);
+    if (typeof callbacks.onApplyVigorRestore === "function") {
+      applyBtn.addEventListener("click", callbacks.onApplyVigorRestore);
+    }
+    restoreSection.appendChild(applyBtn);
+  }
+  tab.appendChild(restoreSection);
+
+  return tab;
+}
+
+/**
+ * Render the full Phase 2.6.4 Run Coach dashboard from a buildRunCoachModel
+ * result. Phase 2.6.8.1 refactored this from one long vertical page into a
+ * 3-tab layout (COACH / ĐỘI HÌNH / NHÂN VẬT) under a persistent Act
+ * selector — see buildCoachTabEl/buildTeamTabEl/buildAvailabilityTabEl.
+ * `callbacks`:
+ *   - onActChange(idx)          — user picked a different Act (Phase 2.6.8).
+ *   - onSwitchTab(tabId)        — user switched COACH/ĐỘI HÌNH/NHÂN VẬT tab.
+ *   - onCancelAvailability() / onSaveAvailability() / onToggleAvailabilityName(name) /
+ *     onSelectAllAvailability() / onClearAllAvailability() — the NHÂN VẬT
+ *     tab's Act Availability editor (Phase 2.6.8, Section 4).
+ *   - onSelectVariant(key)      — user picked a specific alternative.
+ *   - onResetOverrides()        — "back to Coach recommendation" (clears
+ *                                  both selectedVariantKey and teamOverride).
+ *   - onSwap(oldName, newName)  — user swapped a pending-team slot.
+ *   - onCompleteAct(teamNames)  — user confirmed Complete Act / advanced to
+ *                                  the next Act.
+ * Pure w.r.t. globals other than `document` (same convention as
+ * renderCoachRecommendation/renderRunStatePanel) — testable from a plain
+ * model fixture.
+ */
+function renderRunCoachDashboard(container, model, callbacks) {
+  container.innerHTML = "";
+  callbacks = callbacks || {};
+
+  if (!model || !model.currentActName) {
+    const empty = document.createElement("p");
+    empty.className = "run-coach__empty";
+    empty.textContent = "Chưa có Act nào để Coach gợi ý biến thể.";
+    container.appendChild(empty);
+    return;
+  }
+
+  // --- Title + current Act context (always visible, above all 3 tabs). ---
+  const appTitle = document.createElement("h2");
+  appTitle.className = "run-coach__title";
+  appTitle.textContent = "THEATER COACH";
+  container.appendChild(appTitle);
+
+  const header = document.createElement("div");
+  header.className = "run-coach__header";
+  const actTitle = document.createElement("h3");
+  actTitle.className = "run-coach__act-title";
+  actTitle.textContent = model.isBossAct ? `${model.currentActName} (Boss)` : model.currentActName;
+  header.appendChild(actTitle);
+  const progress = document.createElement("span");
+  progress.className = "run-coach__progress";
+  progress.textContent = `Act ${model.currentActIndex + 1}/${model.plannableActs.length}`;
+  header.appendChild(progress);
+  container.appendChild(header);
+
+  // Phase 2.6.8 (Section 3): Act navigation — OUTSIDE the 3 view-mode tabs
+  // below, since it controls the current-Act CONTEXT those tabs render for,
+  // not a view mode itself.
+  if (model.plannableActs.length > 1) {
+    container.appendChild(buildActTabsEl(model, callbacks.onActChange));
+  }
+
+  // Phase 2.6.4 Fix, Section 2: a completed run stays visibly, permanently
+  // completed — this banner is driven ONLY by `model.runCompleted`, which
+  // itself comes straight from the persisted RunState, so it survives a
+  // reload and never resets just because the page re-rendered. Shown above
+  // the tabs (global run status, not specific to any one tab).
+  if (model.runCompleted) {
+    const completedBanner = document.createElement("p");
+    completedBanner.className = "run-coach__completed-banner";
+    completedBanner.textContent = "Run đã hoàn tất. Bắt đầu Run mới để tiếp tục.";
+    container.appendChild(completedBanner);
+  }
+
+  // --- [ COACH ] [ ĐỘI HÌNH ] [ NHÂN VẬT ] — the 3 view-mode tabs. ---
+  container.appendChild(buildDashboardTabsEl(model, callbacks.onSwitchTab));
+
+  let tabBody;
+  if (model.activeTab === "doi-hinh") {
+    tabBody = buildTeamTabEl(model, callbacks);
+  } else if (model.activeTab === "nhan-vat") {
+    tabBody = buildAvailabilityTabEl(model, callbacks);
+  } else if (model.activeTab === "su-kien") {
+    tabBody = buildEventTabEl(model, callbacks);
+  } else {
+    tabBody = buildCoachTabEl(model, callbacks);
+  }
+  container.appendChild(tabBody);
 }
 
 // ---------------------------------------------------------------------------
@@ -3137,36 +3714,76 @@ function setCurrentAct(runState, actIndex) {
 }
 
 /**
+ * Phase 2.6.10: the ONE authoritative mutator for `runState.characterVigor`
+ * — every other Vigor-changing function in this file (currently just
+ * `applyCombatEventVigor` below) delegates here instead of touching
+ * `characterVigor` directly, per the Phase 2.6.9 audit's recommendation
+ * (Audit section F): keep exactly one write path so Combat Event (negative
+ * delta) and Vigor Restore (positive delta) can never drift out of sync on
+ * seeding/flooring/persistence behavior.
+ *
+ * `deltas`: a `{ [name]: number }` map — positive increases, negative
+ * decreases, per character. Pure: returns a NEW RunState, never mutates
+ * `runState`.
+ *   - Floors at 0 (same requirement `applyCombatEventVigor` already had —
+ *     Vigor never goes negative). No upper cap is invented: the repository
+ *     has no verified evidence of a maximum Vigor value (see
+ *     PROJECT_MEMORY.md's Task 9.7 note — even the *default* of 2 is
+ *     "chưa verify qua wiki chính thức"), so a positive delta is applied
+ *     as-is.
+ *   - A name not yet in `characterVigor` is seeded at
+ *     RUN_STATE_DEFAULT_VIGOR first (same fallback as getCharacterVigor/the
+ *     old applyCombatEventVigor), then the delta is applied from there — a
+ *     mid-run roster addition can still be spent-from or restored-to
+ *     correctly the first time.
+ *   - A delta of exactly 0, a non-finite delta (NaN/Infinity), a
+ *     non-string/blank name, or an empty `deltas` object are all no-ops for
+ *     that entry — never throws, never corrupts unrelated entries.
+ *   - Names not mentioned in `deltas` are left completely untouched (not
+ *     even re-seeded) — this is what keeps a Combat Event/Restore scoped to
+ *     exactly the characters named, per Phase 2.6.10 Section 5 ("must only
+ *     mutate runState.characterVigor", and only for the named characters).
+ */
+function applyVigorDelta(runState, deltas) {
+  if (!runState) return runState;
+  const entries = Object.entries(deltas || {}).filter(
+    ([name, delta]) => typeof name === "string" && name && Number.isFinite(delta) && delta !== 0
+  );
+  if (entries.length === 0) return runState;
+  const characterVigor = { ...runState.characterVigor };
+  for (const [name, delta] of entries) {
+    const before = Number.isInteger(characterVigor[name]) && characterVigor[name] >= 0
+      ? characterVigor[name]
+      : RUN_STATE_DEFAULT_VIGOR;
+    characterVigor[name] = Math.max(0, before + delta);
+  }
+  return { ...runState, characterVigor };
+}
+
+/**
  * Apply one Combat Event's Vigor cost: -1 Vigor for every character in
  * `teamNames` (the team actually fielded — see the Task 9.7 module comment
  * above computeTeamPlan: exactly one team + one Vigor cost per Act's
  * Combat Event). Pure: returns a NEW RunState, never mutates `runState` —
- * this is the ONLY function in the whole app that reduces
- * `characterVigor`, and it must be called explicitly (a UI action), never
- * as a side effect of computing or displaying a recommendation.
- *   - Floors at 0 (requirement: Vigor never goes negative) — spending an
- *     already-exhausted character again is a harmless no-op, so callers
- *     don't need to pre-filter `teamNames` themselves.
- *   - A name not yet in `characterVigor` is seeded at
- *     RUN_STATE_DEFAULT_VIGOR first (same fallback as getCharacterVigor),
- *     then spent from there, so a mid-run roster addition can still be
- *     fielded and billed correctly the first time.
+ * this must be called explicitly (a UI action), never as a side effect of
+ * computing or displaying a recommendation.
  *   - Duplicate/blank/non-string entries in `teamNames` are ignored or
  *     de-duplicated — a character is billed once per Combat Event no
  *     matter how many times their name appears in the input.
+ *
+ * Phase 2.6.10: this function's OWN behavior/signature is unchanged (same
+ * backward-compat guarantee the audit called for) — it now just delegates
+ * the actual mutation to `applyVigorDelta` (a `-1` entry per de-duplicated
+ * name) instead of touching `characterVigor` directly, so seeding/flooring
+ * stays defined in exactly one place.
  */
 function applyCombatEventVigor(runState, teamNames) {
   if (!runState) return runState;
   const names = Array.from(new Set((teamNames || []).filter((n) => typeof n === "string" && n)));
   if (names.length === 0) return runState;
-  const characterVigor = { ...runState.characterVigor };
-  for (const name of names) {
-    const before = Number.isInteger(characterVigor[name]) && characterVigor[name] >= 0
-      ? characterVigor[name]
-      : RUN_STATE_DEFAULT_VIGOR;
-    characterVigor[name] = Math.max(0, before - 1);
-  }
-  return { ...runState, characterVigor };
+  const deltas = {};
+  for (const name of names) deltas[name] = -1;
+  return applyVigorDelta(runState, deltas);
 }
 
 /**
@@ -3440,6 +4057,72 @@ function refreshRosterUi() {
   if (runCoachEl) {
     const model = buildRunCoachModel(runState, roster, lastActs);
     renderRunCoachDashboard(runCoachEl, model, {
+      // Phase 2.6.8 (Section 3): Act navigation. Same shape as
+      // run-state-panel's own Act selector above — changes only
+      // `runState.currentAct`; the new Act's availability/Coach
+      // recommendation follow automatically from the next
+      // buildRunCoachModel() call inside refreshRosterUi(). Does NOT copy
+      // the previous Act's availabilityByAct entry — an Act with no entry
+      // of its own simply falls back to "whole roster" (Section 3: "Do NOT
+      // silently copy Act 1 availability into Act 2").
+      onActChange: (newActIndex) => {
+        runState = setCurrentAct(runState, newActIndex);
+        saveRunStateToStorage(runState);
+        refreshRosterUi();
+      },
+      // Phase 2.6.8.1: [ COACH ] [ ĐỘI HÌNH ] [ NHÂN VẬT ] tab switch — pure
+      // view-mode change, never touches RunState or runCoachUiState (Act,
+      // selected Variant, team override, and the availability draft must all
+      // survive a tab switch untouched).
+      onSwitchTab: (tabId) => {
+        dashboardActiveTab = tabId;
+        refreshRosterUi();
+      },
+      // Phase 2.6.8 (Section 4), tab-refactored in 2.6.8.1: the NHÂN VẬT
+      // tab's Act Availability editor. Only onSaveAvailability (LƯU) ever
+      // touches RunState/localStorage — toggling, CHỌN TẤT CẢ/XÓA TẤT CẢ,
+      // and HỦY are all pure UI-state edits against the draft, same "view
+      // before you commit" convention as the variant/team override state
+      // above. Every write starts from `model.availabilityDraftNames`
+      // (already falls back to the real persisted effective set when no
+      // draft is in progress yet), so the first toggle/select-all/clear-all
+      // in a session always builds on what's actually showing on screen.
+      onToggleAvailabilityName: (name) => {
+        const draft = new Set(model.availabilityDraftNames);
+        if (draft.has(name)) draft.delete(name);
+        else draft.add(name);
+        runCoachUiState = { ...runCoachUiState, draftAvailabilityNames: Array.from(draft) };
+        refreshRosterUi();
+      },
+      // "CHỌN TẤT CẢ must select all characters from the permanent roster
+      // for the current Act" — model.availability.rosterNames is exactly
+      // that (current, valid roster only — never a stale saved ID).
+      onSelectAllAvailability: () => {
+        runCoachUiState = { ...runCoachUiState, draftAvailabilityNames: model.availability.rosterNames.slice() };
+        refreshRosterUi();
+      },
+      // "XÓA TẤT CẢ must clear only the current Act's availability. It must
+      // NOT modify other Acts." — this only ever touches the in-progress
+      // DRAFT (not yet written anywhere); the actual write in
+      // onSaveAvailability below is scoped to `model.currentActIndex` alone
+      // via setActAvailability, so no other Act's entry is ever touched.
+      onClearAllAvailability: () => {
+        runCoachUiState = { ...runCoachUiState, draftAvailabilityNames: [] };
+        refreshRosterUi();
+      },
+      // LƯU (Save): "Confirm/save writes only availabilityByAct[currentAct]".
+      onSaveAvailability: () => {
+        runState = setActAvailability(runState, model.currentActIndex, model.availabilityDraftNames);
+        saveRunStateToStorage(runState);
+        runCoachUiState = { ...runCoachUiState, draftAvailabilityNames: null };
+        refreshRosterUi();
+      },
+      // HỦY (Cancel): "Cancel does not modify persisted availability" — only
+      // the in-memory draft is discarded; RunState/localStorage untouched.
+      onCancelAvailability: () => {
+        runCoachUiState = { ...runCoachUiState, draftAvailabilityNames: null };
+        refreshRosterUi();
+      },
       onSelectVariant: (key) => {
         runCoachUiState = { ...runCoachUiState, selectedVariantKey: key, teamOverride: null };
         refreshRosterUi();
@@ -3450,6 +4133,46 @@ function refreshRosterUi() {
       },
       onSwap: (oldName, newName) => {
         runCoachUiState = { ...runCoachUiState, teamOverride: swapTeamMember(model.pendingTeamNames, oldName, newName) };
+        refreshRosterUi();
+      },
+      // Phase 2.6.10: SỰ KIỆN tab — Vigor Restore Event draft (UI-only,
+      // never touches RunState until onApplyVigorRestore below).
+      onToggleVigorRestoreName: (name) => {
+        const selected = new Set(vigorRestoreDraft.selectedNames);
+        if (selected.has(name)) selected.delete(name);
+        else selected.add(name);
+        vigorRestoreDraft = { ...vigorRestoreDraft, selectedNames: Array.from(selected) };
+        refreshRosterUi();
+      },
+      onSetVigorRestoreDelta: (value) => {
+        // Guard against a bad/blank input clearing the draft to NaN — keep
+        // the previous value instead (never crash, never silently apply 0).
+        const n = Number(value);
+        if (!Number.isFinite(n)) return;
+        vigorRestoreDraft = { ...vigorRestoreDraft, delta: n };
+        refreshRosterUi();
+      },
+      // Phase 2.6.10 (Section 3/5): the ONLY place this phase mutates
+      // Vigor upward. Builds a `{name: +delta}` map for exactly the checked
+      // names (nobody else is touched — Section 5: "must only mutate
+      // runState.characterVigor", scoped to the named characters), applies
+      // it via the same `applyVigorDelta` Combat Event now delegates to,
+      // persists, clears the draft's selection (delta is kept so a second
+      // restore at the same amount doesn't require re-typing it), and
+      // re-renders so the Coach recalculates from the new state
+      // immediately (Section 3: "The Coach must recompute from that
+      // state"). Does not touch currentAct/availabilityByAct/roster/
+      // computeTeamPlan in any way — it only ever builds a RunState via
+      // applyVigorDelta, which itself only ever spreads `characterVigor`.
+      onApplyVigorRestore: () => {
+        const names = vigorRestoreDraft.selectedNames;
+        const delta = Number(vigorRestoreDraft.delta);
+        if (!runState || names.length === 0 || !(delta > 0)) return;
+        const deltas = {};
+        for (const name of names) deltas[name] = delta;
+        runState = applyVigorDelta(runState, deltas);
+        saveRunStateToStorage(runState);
+        vigorRestoreDraft = { ...vigorRestoreDraft, selectedNames: [] };
         refreshRosterUi();
       },
       onCompleteAct: (finalTeamNames) => {
@@ -3503,7 +4226,15 @@ function refreshRosterUi() {
 // Status region helpers
 // ---------------------------------------------------------------------------
 
-function setStatus(statusEl, kind, message) {
+/**
+ * Phase 2.6.8 (LOADING STATE): `onRetry`, when provided, adds a "Thử lại"
+ * button to an error-kind status — the spec's explicit
+ * "[ Không tải được dữ liệu mùa hiện tại ] [ Thử lại ]" pairing. Purely
+ * additive (new optional 4th param); every existing call site that doesn't
+ * pass it (loading/empty/hidden, or an error call with no retry wired)
+ * behaves exactly as before.
+ */
+function setStatus(statusEl, kind, message, onRetry) {
   statusEl.className = "status";
   if (kind === null) {
     statusEl.classList.add("status--hidden");
@@ -3516,6 +4247,14 @@ function setStatus(statusEl, kind, message) {
     statusEl.querySelector("span:last-child").textContent = message;
   } else {
     statusEl.textContent = message;
+    if (kind === "error" && typeof onRetry === "function") {
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "btn status__retry-btn";
+      retryBtn.textContent = "Thử lại";
+      retryBtn.addEventListener("click", onRetry);
+      statusEl.appendChild(retryBtn);
+    }
   }
 }
 
@@ -3562,7 +4301,11 @@ async function loadTheater(forceRefresh) {
     refreshRosterUi();
     setStatus(statusEl, null, "");
   } catch (err) {
-    setStatus(statusEl, "error", `Không tải được dữ liệu: ${err.message}`);
+    // Phase 2.6.8: wire the status region's own "Thử lại" button to the
+    // same retry loadTheater(true) already supports (the refresh button
+    // calls it too) — the error must be actionable from where it's shown,
+    // near the top of the page, without hunting for the refresh button.
+    setStatus(statusEl, "error", `Không tải được dữ liệu: ${err.message}`, () => loadTheater(true));
   } finally {
     refreshBtn.disabled = false;
   }

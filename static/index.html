@@ -39,6 +39,16 @@
   </header>
 
   <main class="app-main">
+    <!-- Phase 2.6.8 (LOADING STATE): moved to the very top of app-main, right
+         under the header — must be visible without scrolling, both while
+         loading ("Đang tải dữ liệu mùa hiện tại…") and on failure (message +
+         "Thử lại" retry button, wired in app.js's loadTheater/setStatus).
+         Previously this sat near the bottom of the page, past the run-coach
+         dashboard/roster/coach panels — a real bug fixed this phase.
+         Populated by app.js (Task 9 / 12, retry button added Phase 2.6.8).
+         Empty and hidden by default. -->
+    <section class="status status--hidden" id="status" role="status" aria-live="polite"></section>
+
     <!-- Season bar: current period title + refresh-season button -->
     <section class="season-bar">
       <div class="season-bar__period">
@@ -143,10 +153,6 @@
          (computeTeamComposition) in app.js; no new game data, no backend
          change. Empty until a roster exists (see renderCoachRecommendation). -->
     <section class="coach-panel" id="coach-recommendation"></section>
-
-    <!-- Status region: loading spinner / error message / empty state.
-         Populated by app.js (Task 9 / 12). Empty and hidden by default. -->
-    <section class="status status--hidden" id="status" role="status" aria-live="polite"></section>
 
     <!-- Acts accordion container. Task 9 (app.js) replaces this innerHTML
          with real data from GET /api/theater. The sample <article> below is a

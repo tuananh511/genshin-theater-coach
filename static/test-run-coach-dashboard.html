@@ -102,7 +102,8 @@
      * block should start from "no manual override yet", same as a brand new
      * page load, regardless of what a previous block left behind. */
     function resetUiState() {
-      runCoachUiState = { actIndex: null, selectedVariantKey: null, teamOverride: null, completing: false };
+      runCoachUiState = { actIndex: null, selectedVariantKey: null, teamOverride: null, completing: false, draftAvailabilityNames: null };
+      dashboardActiveTab = "coach";
     }
 
     // Shared base fixture: Act 1 has two symmetric variants (Pyro vs Cryo,
@@ -514,6 +515,7 @@
       roster = baseRoster();
       lastActs = baseActs();
       runState = makeRunState(0, baseVigor());
+      dashboardActiveTab = "doi-hinh"; // Complete Act / team live under ĐỘI HÌNH (Phase 2.6.8.1 tab refactor)
       refreshRosterUi();
       let dashboard = document.getElementById("run-coach-dashboard");
       let completeBtn = dashboard.querySelector(".run-coach__complete-btn");
@@ -536,6 +538,7 @@
       roster = baseRoster();
       lastActs = [baseActs()[1]]; // single plannable Act -> already "last"
       runState = makeRunState(0, { Ember: 2, Frost: 2, Gale: 2, Filler1: 2, Filler2: 2, Filler3: 2 });
+      dashboardActiveTab = "doi-hinh";
       refreshRosterUi();
       dashboard = document.getElementById("run-coach-dashboard");
       completeBtn = dashboard.querySelector(".run-coach__complete-btn");
@@ -557,6 +560,7 @@
     // =========================================================================
     {
       resetUiState();
+      dashboardActiveTab = "doi-hinh"; // pending-team rows live under ĐỘI HÌNH (Phase 2.6.8.1 tab refactor)
       const acts = baseActs();
       const roster = [
         member("Ember", "Pyro", { combatRole: "Main DPS" }),
@@ -715,6 +719,7 @@
       // survives serialize -> deserialize, exactly like loadOrInitRunState
       // would produce from localStorage.
       runState = deserializeRunState(JSON.stringify(makeRunState(1, baseVigor(), undefined, true)));
+      dashboardActiveTab = "doi-hinh"; // Complete Act lives under ĐỘI HÌNH (Phase 2.6.8.1 tab refactor)
       refreshRosterUi();
       const dashboard = document.getElementById("run-coach-dashboard");
       const completeBtn = dashboard.querySelector(".run-coach__complete-btn");
